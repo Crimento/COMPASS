@@ -22,7 +22,7 @@ end
 
 function compass_station_wrapper:pickup()
     if compass_station and compass_station.station_picked_up then
-        compass_station.station_picked_up(self.object:id())
+        if compass_station.station_picked_up(self.object:id()) == false then return false end
     end
 
     return bind_hf_base.hf_binder_wrapper.pickup(self)

@@ -31,7 +31,7 @@ It has not been tested with vanilla Anomaly, but should work with the required d
 
 The crafting recipe is unlocked by `The Art of Artefacts Fusion Vol. 3` and requires an RF receiver, a Compass artifact, and some metal scrap.
 
-After placement, the station allows the player to teleport to another selected station, essentially acting as a free fast travel system.
+After placement, the station allows the player to teleport to another selected station, essentially acting as a free fast travel system. You can deploy up to six stations. If the network is full, choosing Place leaves the kit in your inventory; pick up a station to free a slot.
 
 For balance and lore reasons, the station also requires calibration time after placement and has a configurable failure chance. Both can be adjusted in MCM.
 

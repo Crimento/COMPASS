@@ -18,7 +18,7 @@ local ARRIVAL_EFFECT_ID = 2007
 local TELEPORT_TRAVEL_DELAY = 0.35
 local LOG_DIAGNOSTICS = false
 local TELEPORT_COOLDOWN = 2
-local STATION_LIMIT_DUPLICATE_WINDOW = 10
+
 local DEFAULT_FAILURE_CHANCE = 10
 local GAME_HOUR_SECONDS = 3600
 local DEFAULT_CALIBRATION_HOURS = 4
@@ -367,6 +367,8 @@ local FAILURE_DESTINATIONS = {
 }
 
 local logger = nil
+local actor_ready = false
+local rejection_in_flight = {}
 
 COMPASS_STATE = COMPASS_STATE or {}
 local state = COMPASS_STATE
@@ -374,8 +376,7 @@ state.last_capture_clock = state.last_capture_clock or 0
 state.last_teleport_clock = state.last_teleport_clock or 0
 state.last_activation_sound_clock = state.last_activation_sound_clock or 0
 state.stations = state.stations or {}
-state.pending_station_limit_reject = state.pending_station_limit_reject or {}
-state.station_limit_rejected_at = state.station_limit_rejected_at or {}
+state.limit_rejections = state.limit_rejections or {}
 state.pending_arrival_effect = state.pending_arrival_effect or nil
 state.config = state.config or {}
 state.config.failure_chance = state.config.failure_chance or DEFAULT_FAILURE_CHANCE
@@ -584,43 +585,25 @@ local function object_section(obj)
 end
 
 local function server_object_by_id_safe(obj_id)
-    if not obj_id then
-        return nil
-    end
+    local id = tonumber(obj_id)
+    if not id then return nil end
 
-    local id = tonumber(obj_id) or obj_id
-    if alife_object then
-        local se_obj = optional_value(function()
-            return alife_object(id)
-        end)
-
-        if se_obj then
-            return se_obj
-        end
-    end
-
-    local sim = optional_value(function()
-        return alife and alife() or nil
-    end)
-
+    -- Only a completed lookup on a live simulator can confirm absence. A helper
+    -- may also return nil when the simulator is unavailable.
+    local sim = alife and optional_value(alife)
     if sim then
-        return optional_value(function()
-            return sim:object(id)
-        end)
+        local ok, obj = pcall(function() return sim:object(id) end)
+        if ok then return obj, obj == nil end
     end
-
-    return nil
+    if alife_object then
+        return optional_value(function() return alife_object(id) end)
+    end
 end
 
 local function server_object_section(obj_id)
-    local se_obj = server_object_by_id_safe(obj_id)
-    if not se_obj then
-        return nil
-    end
-
-    return optional_value(function()
-        return se_obj:section_name()
-    end)
+    local obj, missing = server_object_by_id_safe(obj_id)
+    if not obj then return nil, missing end
+    return optional_value(function() return obj:section_name() end)
 end
 
 local function get_sound(path)
@@ -740,18 +723,6 @@ local function station_count()
     return count
 end
 
-local function station_count_excluding(obj_id)
-    local skip_key = station_key(obj_id)
-    local count = 0
-
-    for key in pairs(state.stations) do
-        if key ~= skip_key then
-            count = count + 1
-        end
-    end
-
-    return count
-end
 
 local function game_seconds()
     if xtime and xtime.game_sec then
@@ -1068,7 +1039,9 @@ local function register_station(obj_id, reason)
         return nil
     end
 
-    if not obj and not existing and (reason == "bound" or reason == "first-update" or reason == "hf-place" or reason == "interaction") then
+    -- HF reports a confirmed server prop before it necessarily has a client.
+    -- Reserve its network slot now; the binder refreshes its physical position.
+    if not obj and not existing and not (reason == "hf-place" and section == STATION_SECTION) then
         return nil
     end
 
@@ -1156,58 +1129,32 @@ local function is_known_compass_station_id(obj_id)
     return state.stations[station_key(obj_id)] ~= nil or is_compass_station_id(obj_id)
 end
 
-local function is_server_compass_station(obj_id)
-    if not obj_id then
-        return false
+local function confirmed_stale(obj_id)
+    local section, missing = server_object_section(obj_id)
+    return missing or (type(section) == "string" and section ~= "" and section ~= STATION_SECTION)
+end
+
+local function clear_limit_rejection(obj_id)
+    local key = station_key(obj_id)
+    if key then
+        state.limit_rejections[key] = nil
+        rejection_in_flight[key] = nil
     end
-
-    local queried = false
-    local id = tonumber(obj_id) or obj_id
-
-    local function matches_station_section(se_obj)
-        local section = se_obj and optional_value(function()
-            return se_obj:section_name()
-        end)
-
-        return section == STATION_SECTION
-    end
-
-    if alife_object then
-        queried = true
-        local se_obj = optional_value(function()
-            return alife_object(id)
-        end)
-
-        if se_obj then
-            return matches_station_section(se_obj)
-        end
-    end
-
-    local sim = optional_value(function()
-        return alife and alife() or nil
-    end)
-
-    if sim then
-        queried = true
-        local se_obj = optional_value(function()
-            return sim:object(id)
-        end)
-
-        if se_obj then
-            return matches_station_section(se_obj)
-        end
-    end
-
-    -- If ALife is not queryable yet, keep registry data instead of deleting valid offline stations.
-    return not queried
 end
 
 local function prune_missing_stations(reason)
+    -- Furniture can bind before ALife has restored stations on other maps.
+    if not actor_ready or not (db and db.actor) then return end
+
+    for key in pairs(state.limit_rejections) do
+        if confirmed_stale(key) then clear_limit_rejection(key) end
+    end
+
     local stale_ids = {}
 
     for key, station in pairs(state.stations) do
         local obj_id = station and station.id or key
-        if not is_server_compass_station(obj_id) then
+        if confirmed_stale(obj_id) then
             stale_ids[#stale_ids + 1] = obj_id
         end
     end
@@ -1242,95 +1189,51 @@ local function return_station_item()
         return false
     end
 
-    local ok = pcall(alife_create_item, STATION_ITEM_SECTION, db.actor)
-    return ok
-end
-
-local function release_station_object(obj_id)
-    local obj = object_by_id_safe(obj_id)
-
-    if obj and alife_release then
-        local ok = pcall(alife_release, obj, "compass station limit")
-        if ok then
-            return true
-        end
-    end
-
-    if alife_release_id then
-        local ok = pcall(alife_release_id, tonumber(obj_id) or obj_id, "compass station limit")
-        return ok
-    end
-
-    return false
-end
-
-local function mark_station_limit_reject(obj_id, reason)
-    local key = station_key(obj_id)
-    if not key then
-        return
-    end
-
-    state.pending_station_limit_reject[key] = true
-end
-
-local function is_station_limit_reject_pending(obj_id)
-    local key = station_key(obj_id)
-    return key and state.pending_station_limit_reject[key] == true
-end
-
-local function clear_station_limit_reject(obj_id)
-    local key = station_key(obj_id)
-    if key then
-        state.pending_station_limit_reject[key] = nil
-    end
-end
-
-local function station_limit_rejected_recently(obj_id)
-    local key = station_key(obj_id)
-    local rejected_at = key and state.station_limit_rejected_at[key]
-    if not rejected_at then
-        return false
-    end
-
-    if os.clock() - rejected_at <= STATION_LIMIT_DUPLICATE_WINDOW then
-        return true
-    end
-
-    state.station_limit_rejected_at[key] = nil
-    return false
-end
-
-local function remember_station_limit_reject(obj_id)
-    local key = station_key(obj_id)
-    if key then
-        state.station_limit_rejected_at[key] = os.clock()
-    end
+    local ok, item = pcall(alife_create_item, STATION_ITEM_SECTION, db.actor)
+    return ok and item
 end
 
 local function is_new_station_over_limit(obj_id)
-    local key = station_key(obj_id)
-    return key and state.stations[key] == nil and station_count_excluding(obj_id) >= MAX_STATIONS
+    return obj_id and not state.stations[station_key(obj_id)] and station_count() >= MAX_STATIONS
 end
 
-local function reject_station_limit(obj_id)
-    local duplicate = station_limit_rejected_recently(obj_id)
-    clear_station_limit_reject(obj_id)
-    remove_station(obj_id, "station-limit")
-    delete_station_hf_data(obj_id)
-    local can_release = duplicate
-    if not duplicate then
-        remember_station_limit_reject(obj_id)
-        can_release = return_station_item()
-        if not can_release then
-            log_info("station limit item return failed: id=%s", tostring(obj_id))
+-- Only an actual HF placement starts a refund. Bind, pickup and interaction can
+-- retry it, but must never mint a kit merely because a saved prop came online.
+local function handle_limit_rejection(obj_id)
+    local key = station_key(obj_id)
+    local phase = state.limit_rejections[key]
+    if not phase then return false end
+    if rejection_in_flight[key] or not actor_ready then return true end
+
+    local obj = server_object_by_id_safe(obj_id)
+    if not obj or optional_value(function() return obj:section_name() end) ~= STATION_SECTION then
+        return true
+    end
+
+    rejection_in_flight[key] = true
+    if phase == "pending" then
+        if not return_station_item() then
+            rejection_in_flight[key] = nil
+            log_info("station limit refund deferred: id=%s", key)
+            return true
         end
+        state.limit_rejections[key] = "refunded"
     end
-    if can_release then
-        release_station_object(obj_id)
+
+    local ok, released
+    if alife_release then
+        ok, released = pcall(alife_release, obj, "compass station limit")
+    elseif alife_release_id then
+        ok, released = pcall(alife_release_id, tonumber(obj_id), "compass station limit")
     end
-    if not duplicate then
-        send_news("st_compass_news_station_limit", MAX_STATIONS, MAX_DESTINATION_BUTTONS)
+    if ok and released == true then
+        delete_station_hf_data(obj_id)
+        -- Release is asynchronous. Keep the receipt until ALife confirms removal.
+    else
+        rejection_in_flight[key] = nil
+        log_info("station limit release deferred: id=%s (kit already returned)", key)
     end
+    return true
 end
 
 local function config_bool(value, default)
@@ -1921,14 +1824,29 @@ function teleport_to_station(source_id, dest_id)
 end
 
 function compass_on_actor_first_update()
+    actor_ready = true
     sync_config()
     play_pending_arrival_effect()
+    -- The prop may have bound (or stayed offline) before the actor could be refunded.
+    for key in pairs(state.limit_rejections) do
+        handle_limit_rejection(tonumber(key))
+    end
+end
+
+function start_station_placement(kit)
+    prune_missing_stations("placement-preview")
+    if station_count() >= MAX_STATIONS then
+        send_news("st_compass_news_station_limit", MAX_STATIONS, MAX_DESTINATION_BUTTONS)
+        return
+    end
+    return placeable_furniture.func_place_item(kit)
 end
 
 function activate_station(obj_id)
     prune_missing_stations("interaction-limit")
-    if is_station_limit_reject_pending(obj_id) or is_new_station_over_limit(obj_id) then
-        reject_station_limit(obj_id)
+    if handle_limit_rejection(obj_id) then return end
+    if is_new_station_over_limit(obj_id) then
+        send_news("st_compass_news_station_limit", MAX_STATIONS, MAX_DESTINATION_BUTTONS)
         return
     end
 
@@ -1971,11 +1889,7 @@ function activate_station(obj_id)
 end
 
 function station_bound(obj_id)
-    prune_missing_stations("bound-limit")
-    if is_station_limit_reject_pending(obj_id) or is_new_station_over_limit(obj_id) then
-        reject_station_limit(obj_id)
-        return
-    end
+    if handle_limit_rejection(obj_id) or is_new_station_over_limit(obj_id) then return end
 
     register_station(obj_id, "bound")
     local obj = object_by_id_safe(obj_id)
@@ -1990,11 +1904,7 @@ function station_bound(obj_id)
 end
 
 function station_first_update(obj_id)
-    prune_missing_stations("first-update-limit")
-    if is_station_limit_reject_pending(obj_id) or is_new_station_over_limit(obj_id) then
-        reject_station_limit(obj_id)
-        return
-    end
+    if handle_limit_rejection(obj_id) or is_new_station_over_limit(obj_id) then return end
 
     register_station(obj_id, "first-update")
     local obj = object_by_id_safe(obj_id)
@@ -2013,6 +1923,9 @@ function station_destroyed(obj_id)
 end
 
 function station_picked_up(obj_id)
+    -- HF's normal pickup would create another kit and release the prop itself.
+    if handle_limit_rejection(obj_id) then return false end
+    if server_object_section(obj_id) ~= STATION_SECTION then return false end
     log_info("HF station pickup: id=%s", tostring(obj_id))
     remove_station(obj_id, "hf-pickup")
     delete_station_hf_data(obj_id)
@@ -2020,31 +1933,16 @@ end
 
 function compass_hf_on_furniture_place(obj_id)
     local obj = object_by_id_safe(obj_id)
-    local client_section = object_section(obj)
-    local server_section = server_object_section(obj_id)
-    local section = client_section or server_section
+    local section = object_section(obj) or server_object_section(obj_id)
+    if section ~= STATION_SECTION then return end
 
     prune_missing_stations("place-limit")
-
-    if section and section ~= STATION_SECTION then
-        return
+    local key = station_key(obj_id)
+    if not state.limit_rejections[key] and is_new_station_over_limit(obj_id) then
+        state.limit_rejections[key] = "pending"
+        send_news("st_compass_news_station_limit", MAX_STATIONS, MAX_DESTINATION_BUTTONS)
     end
-
-    if not section then
-        return
-    end
-
-    if is_new_station_over_limit(obj_id) then
-        mark_station_limit_reject(obj_id, "hf-place")
-        if obj then
-            reject_station_limit(obj_id)
-        end
-        return
-    end
-
-    if not obj then
-        return
-    end
+    if handle_limit_rejection(obj_id) then return end
 
     register_station(obj_id, "hf-place")
     log_info("HF furniture place callback: id=%s", tostring(obj_id))
@@ -2070,6 +1968,7 @@ function save_state(data)
 
     data.compass_data = {
         stations = state.stations,
+        limit_rejections = state.limit_rejections,
         config = state.config,
         pending_arrival_effect = state.pending_arrival_effect,
     }
@@ -2078,8 +1977,9 @@ end
 function load_state(data)
     local loaded = data and data.compass_data
     state.stations = (loaded and loaded.stations) or {}
-    state.pending_station_limit_reject = {}
-    state.station_limit_rejected_at = {}
+    state.limit_rejections = (loaded and loaded.limit_rejections) or {}
+    rejection_in_flight = {}
+    actor_ready = false
     state.config = (loaded and loaded.config) or state.config or {}
     state.pending_arrival_effect = loaded and loaded.pending_arrival_effect or nil
     state.config.failure_chance = state.config.failure_chance or DEFAULT_FAILURE_CHANCE
@@ -2101,12 +2001,15 @@ function on_game_start()
     log_info("registering station callbacks")
 
     RegisterScriptCallback("actor_on_first_update", compass_on_actor_first_update)
+    RegisterScriptCallback("actor_on_net_destroy", function() actor_ready = false end)
     RegisterScriptCallback("on_option_change", compass_on_option_change)
     RegisterScriptCallback("save_state", save_state)
     RegisterScriptCallback("load_state", load_state)
     RegisterScriptCallback("on_before_key_press", on_before_key_press)
 
     if placeable_furniture then
+        -- HF has just created a new prop; ALife may have recycled its numeric ID.
+        RegisterScriptCallback("hf_on_furniture_spawn", clear_limit_rejection)
         RegisterScriptCallback("hf_on_furniture_place", compass_hf_on_furniture_place)
         RegisterScriptCallback("hf_on_before_furniture_release", compass_hf_on_before_furniture_release)
         log_info("Hideout Furniture callbacks registered")
