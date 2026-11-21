@@ -31,7 +31,11 @@ It has not been tested with vanilla Anomaly, but should work with the required d
 
 The crafting recipe is unlocked by `The Art of Artefacts Fusion Vol. 3` and requires an RF receiver, a Compass artifact, and some metal scrap.
 
-After placement, the station allows the player to teleport to another selected station, essentially acting as a free fast travel system. You can deploy up to six stations. If the network is full, choosing Place leaves the kit in your inventory; pick up a station to free a slot.
+You can deploy **10 stations by default** across all maps. To change the limit, set **Maximum deployed stations** in the C.O.M.P.A.S.S MCM menu (1–50, including your home station). Lowering the limit leaves existing stations usable. If you're at or above the limit, choosing **Place** leaves the kit in your inventory.
+
+Use a station's menu to fast travel to another station for free. With ten stations deployed, you can choose from nine destinations. Four rows are visible at a time; scroll to see the rest.
+
+Choose **Set this station as home** to mark the station you're using, even if it's your only one. Only one station can be home at a time. From another station, your home appears first in the list with a green `[Home]` tag beside its region; other destinations stay in alphabetical order. The label doesn't affect travel; there's no recall device or fuel yet.
 
 For balance and lore reasons, the station also requires calibration time after placement and has a configurable failure chance. Both can be adjusted in MCM.
 

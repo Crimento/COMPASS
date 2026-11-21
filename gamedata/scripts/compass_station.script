@@ -4,8 +4,7 @@
 local MOD = "COMPASS"
 local STATION_SECTION = "placeable_compass_station"
 local STATION_ITEM_SECTION = "itm_compass_station"
-local MAX_DESTINATION_BUTTONS = 5
-local MAX_STATIONS = MAX_DESTINATION_BUTTONS + 1
+
 local ACTIVATION_SUCCESS_SOUND = [[compass\teleport_success]]
 local ACTIVATION_FAILURE_SOUND = [[compass\teleport_fail]]
 local ACTIVATION_SOUND_VOLUME = 2.0
@@ -19,6 +18,7 @@ local TELEPORT_TRAVEL_DELAY = 0.35
 local LOG_DIAGNOSTICS = false
 local TELEPORT_COOLDOWN = 2
 
+local DEFAULT_MAX_STATIONS = 10
 local DEFAULT_FAILURE_CHANCE = 10
 local GAME_HOUR_SECONDS = 3600
 local DEFAULT_CALIBRATION_HOURS = 4
@@ -370,6 +370,12 @@ local logger = nil
 local actor_ready = false
 local rejection_in_flight = {}
 
+local function normalize_station_limit(value)
+    local n = tonumber(value)
+    if not n or n ~= n then return DEFAULT_MAX_STATIONS end
+    return math.floor(math.max(1, math.min(50, n)) + 0.5)
+end
+
 COMPASS_STATE = COMPASS_STATE or {}
 local state = COMPASS_STATE
 state.last_capture_clock = state.last_capture_clock or 0
@@ -379,6 +385,7 @@ state.stations = state.stations or {}
 state.limit_rejections = state.limit_rejections or {}
 state.pending_arrival_effect = state.pending_arrival_effect or nil
 state.config = state.config or {}
+state.config.max_stations = normalize_station_limit(state.config.max_stations)
 state.config.failure_chance = state.config.failure_chance or DEFAULT_FAILURE_CHANCE
 state.config.calibration_hours = state.config.calibration_hours or DEFAULT_CALIBRATION_HOURS
 state.config.uncalibrated_one_failure_chance = state.config.uncalibrated_one_failure_chance or DEFAULT_UNCALIBRATED_ONE_FAILURE_CHANCE
@@ -1115,6 +1122,9 @@ local function remove_station(obj_id, reason)
 
     local station = state.stations[key]
     state.stations[key] = nil
+    if state.home_station_key == key then
+        state.home_station_key = nil
+    end
 
     log_info(
         "station removed: id=%s reason=%s existed=%s total=%s",
@@ -1127,6 +1137,11 @@ end
 
 local function is_known_compass_station_id(obj_id)
     return state.stations[station_key(obj_id)] ~= nil or is_compass_station_id(obj_id)
+end
+
+local function can_prune_stations()
+    -- Furniture can bind before ALife has restored stations on other maps.
+    return actor_ready and db and db.actor
 end
 
 local function confirmed_stale(obj_id)
@@ -1143,8 +1158,7 @@ local function clear_limit_rejection(obj_id)
 end
 
 local function prune_missing_stations(reason)
-    -- Furniture can bind before ALife has restored stations on other maps.
-    if not actor_ready or not (db and db.actor) then return end
+    if not can_prune_stations() then return end
 
     for key in pairs(state.limit_rejections) do
         if confirmed_stale(key) then clear_limit_rejection(key) end
@@ -1193,8 +1207,16 @@ local function return_station_item()
     return ok and item
 end
 
+local function network_is_full()
+    return station_count() >= state.config.max_stations
+end
+
 local function is_new_station_over_limit(obj_id)
-    return obj_id and not state.stations[station_key(obj_id)] and station_count() >= MAX_STATIONS
+    return obj_id and not state.stations[station_key(obj_id)] and network_is_full()
+end
+
+local function notify_station_limit()
+    send_news("st_compass_news_station_limit", state.config.max_stations)
 end
 
 -- Only an actual HF placement starts a refund. Bind, pickup and interaction can
@@ -1287,6 +1309,11 @@ local function sync_config()
     local capture_key = DEFAULT_CAPTURE_KEY
 
     if ui_mcm then
+        local ok_limit, limit = pcall(ui_mcm.get, "compass_station/max_stations")
+        if ok_limit and limit ~= nil then
+            state.config.max_stations = normalize_station_limit(limit)
+        end
+
         local ok, mcm_failure = pcall(ui_mcm.get, "compass_station/failure_chance")
         if ok and mcm_failure ~= nil then
             failure = tonumber(mcm_failure) or failure
@@ -1329,7 +1356,8 @@ local function sync_config()
     state.config.capture_locations = capture_locations
     state.config.capture_key = capture_key
     log_info(
-        "config synced: failure_chance=%s calibration_hours=%s uncalibrated_one=%s uncalibrated_both=%s capture_locations=%s capture_key=%s",
+        "config synced: max_stations=%d failure_chance=%s calibration_hours=%s uncalibrated_one=%s uncalibrated_both=%s capture_locations=%s capture_key=%s",
+        state.config.max_stations,
         tostring(failure),
         tostring(calibration_hours),
         tostring(uncalibrated_one),
@@ -1705,6 +1733,7 @@ local function sorted_station_options(source_id)
                 local success_chance = success_chance_from_failure(failure_chance)
                 out[#out + 1] = {
                     id = station.id,
+                    is_home = key == state.home_station_key,
                     label = station.label,
                     level_label = station.level_label,
                     smart_label = station.smart_label,
@@ -1725,6 +1754,8 @@ local function sorted_station_options(source_id)
     end
 
     table.sort(out, function(a, b)
+        if a.is_home ~= b.is_home then return a.is_home end
+        if a.label == b.label then return tostring(a.id) < tostring(b.id) end
         return tostring(a.label) < tostring(b.label)
     end)
 
@@ -1733,6 +1764,27 @@ end
 
 function get_destination_options(source_id)
     return sorted_station_options(source_id)
+end
+
+local function is_registered_station(key)
+    if not state.stations[key] then return false end
+    if can_prune_stations() and confirmed_stale(key) then
+        remove_station(key, "stale-home")
+        return false
+    end
+    return true
+end
+
+function set_home_station(obj_id)
+    local key = station_key(obj_id)
+    if not is_registered_station(key) then return false end
+    state.home_station_key = key
+    return true
+end
+
+function is_home_station(obj_id)
+    local key = station_key(obj_id)
+    return key ~= nil and key == state.home_station_key and is_registered_station(key)
 end
 
 function get_station_calibration_status(obj_id)
@@ -1835,8 +1887,8 @@ end
 
 function start_station_placement(kit)
     prune_missing_stations("placement-preview")
-    if station_count() >= MAX_STATIONS then
-        send_news("st_compass_news_station_limit", MAX_STATIONS, MAX_DESTINATION_BUTTONS)
+    if network_is_full() then
+        notify_station_limit()
         return
     end
     return placeable_furniture.func_place_item(kit)
@@ -1846,11 +1898,11 @@ function activate_station(obj_id)
     prune_missing_stations("interaction-limit")
     if handle_limit_rejection(obj_id) then return end
     if is_new_station_over_limit(obj_id) then
-        send_news("st_compass_news_station_limit", MAX_STATIONS, MAX_DESTINATION_BUTTONS)
+        notify_station_limit()
         return
     end
 
-    register_station(obj_id, "interaction")
+    if not register_station(obj_id, "interaction") then return end
 
     local obj = object_by_id_safe(obj_id)
     local section = object_section(obj)
@@ -1872,13 +1924,6 @@ function activate_station(obj_id)
     )
 
     update_station_interaction_data(obj_id, level_name, obj_pos)
-
-    local destinations = get_destination_options(obj_id)
-    if #destinations == 0 then
-        log_info("station interaction has no destinations: id=%s", tostring(obj_id))
-        send_news("st_compass_news_no_other_stations")
-        return
-    end
 
     if compass_station_ui and compass_station_ui.start_dialog then
         compass_station_ui.start_dialog(obj_id)
@@ -1940,7 +1985,7 @@ function compass_hf_on_furniture_place(obj_id)
     local key = station_key(obj_id)
     if not state.limit_rejections[key] and is_new_station_over_limit(obj_id) then
         state.limit_rejections[key] = "pending"
-        send_news("st_compass_news_station_limit", MAX_STATIONS, MAX_DESTINATION_BUTTONS)
+        notify_station_limit()
     end
     if handle_limit_rejection(obj_id) then return end
 
@@ -1968,6 +2013,7 @@ function save_state(data)
 
     data.compass_data = {
         stations = state.stations,
+        home_station_key = state.home_station_key,
         limit_rejections = state.limit_rejections,
         config = state.config,
         pending_arrival_effect = state.pending_arrival_effect,
@@ -1977,10 +2023,15 @@ end
 function load_state(data)
     local loaded = data and data.compass_data
     state.stations = (loaded and loaded.stations) or {}
+    -- Check the saved registry, not ALife: remote objects may still be restoring.
+    local home_key = station_key(loaded and loaded.home_station_key)
+    state.home_station_key = state.stations[home_key] and home_key or nil
     state.limit_rejections = (loaded and loaded.limit_rejections) or {}
     rejection_in_flight = {}
     actor_ready = false
-    state.config = (loaded and loaded.config) or state.config or {}
+    local saved_config = loaded and loaded.config
+    state.config = saved_config or state.config or {}
+    state.config.max_stations = normalize_station_limit(saved_config and saved_config.max_stations)
     state.pending_arrival_effect = loaded and loaded.pending_arrival_effect or nil
     state.config.failure_chance = state.config.failure_chance or DEFAULT_FAILURE_CHANCE
     state.config.calibration_hours = state.config.calibration_hours or DEFAULT_CALIBRATION_HOURS
@@ -2009,7 +2060,10 @@ function on_game_start()
 
     if placeable_furniture then
         -- HF has just created a new prop; ALife may have recycled its numeric ID.
-        RegisterScriptCallback("hf_on_furniture_spawn", clear_limit_rejection)
+        RegisterScriptCallback("hf_on_furniture_spawn", function(obj_id)
+            clear_limit_rejection(obj_id)
+            if state.stations[station_key(obj_id)] then remove_station(obj_id, "hf-spawn") end
+        end)
         RegisterScriptCallback("hf_on_furniture_place", compass_hf_on_furniture_place)
         RegisterScriptCallback("hf_on_before_furniture_release", compass_hf_on_before_furniture_release)
         log_info("Hideout Furniture callbacks registered")

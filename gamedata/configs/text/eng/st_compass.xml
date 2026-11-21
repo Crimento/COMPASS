@@ -21,6 +21,15 @@
     <string id="st_compass_no_destinations">
         <text>No destinations available</text>
     </string>
+    <string id="st_compass_set_home">
+        <text>Set this station as home</text>
+    </string>
+    <string id="st_compass_current_home">
+        <text>This is your home station</text>
+    </string>
+    <string id="st_compass_home_tag">
+        <text>[Home]</text>
+    </string>
     <string id="st_compass_calibration_ready">
         <text>Station calibrated</text>
     </string>
@@ -40,7 +49,7 @@
         <text>C.O.M.P.A.S.S</text>
     </string>
     <string id="st_compass_news_station_limit">
-        <text>Slipstreaming network is too complex to add more stations</text>
+        <text>Slipstreaming network is full. Station limit: %d.</text>
     </string>
     <string id="st_compass_news_captured">
         <text>Location captured: %s</text>
@@ -80,6 +89,12 @@
     </string>
     <string id="ui_mcm_menu_compass_station">
         <text>C.O.M.P.A.S.S</text>
+    </string>
+    <string id="ui_mcm_compass_station_max_stations">
+        <text>Maximum deployed stations</text>
+    </string>
+    <string id="ui_mcm_compass_station_max_stations_desc">
+        <text>Total stations allowed across all maps, including home. Lowering the limit keeps existing stations usable but blocks new placements until you are below the limit.</text>
     </string>
     <string id="ui_mcm_compass_station_failure_chance">
         <text>Teleport failure chance</text>

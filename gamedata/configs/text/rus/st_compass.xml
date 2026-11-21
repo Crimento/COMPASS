@@ -21,6 +21,15 @@
     <string id="st_compass_no_destinations">
         <text>Нет доступных станций</text>
     </string>
+    <string id="st_compass_set_home">
+        <text>Сделать эту станцию домашней</text>
+    </string>
+    <string id="st_compass_current_home">
+        <text>Это ваша домашняя станция</text>
+    </string>
+    <string id="st_compass_home_tag">
+        <text>[Дом]</text>
+    </string>
     <string id="st_compass_calibration_ready">
         <text>Станция откалибрована</text>
     </string>
@@ -40,7 +49,7 @@
         <text>К.О.М.П.А.С</text>
     </string>
     <string id="st_compass_news_station_limit">
-        <text>Портальная сеть перегружена, невозможно подключить дополнительную станцию</text>
+        <text>Портальная сеть перегружена. Лимит станций: %d.</text>
     </string>
     <string id="st_compass_news_captured">
         <text>Локация сохранена: %s</text>
@@ -80,6 +89,12 @@
     </string>
     <string id="ui_mcm_menu_compass_station">
         <text>C.O.M.P.A.S.S</text>
+    </string>
+    <string id="ui_mcm_compass_station_max_stations">
+        <text>Лимит установленных станций</text>
+    </string>
+    <string id="ui_mcm_compass_station_max_stations_desc">
+        <text>Общее число станций во всей Зоне, включая домашнюю. При снижении лимита установленные станции продолжат работать. Новую станцию можно поставить, только если число станций меньше лимита.</text>
     </string>
     <string id="ui_mcm_compass_station_failure_chance">
         <text>Шанс сбоя телепорта</text>

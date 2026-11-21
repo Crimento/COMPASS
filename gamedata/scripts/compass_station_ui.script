@@ -1,10 +1,11 @@
 local gc = game.translate_string
-local MAX_DESTINATIONS = 5
+
 local COLOR_LEVEL_READY = GetARGB(255, 100, 145, 255)
 local COLOR_SMART_READY = GetARGB(255, 235, 235, 235)
 local COLOR_CALIBRATED = GetARGB(255, 90, 220, 120)
 local COLOR_CALIBRATING = GetARGB(255, 255, 170, 70)
 local COLOR_RISK = GetARGB(255, 255, 90, 90)
+local HOME_TAG_COLOR = "%c[255,90,220,120]"
 
 GUI = nil
 
@@ -14,15 +15,12 @@ function UICompassStation:__init() super()
     self:SetWndRect(Frect():set(0, 0, 1024, 768))
     self:SetAutoDelete(true)
 
-    self.destinations = {}
-    self.buttons = {}
-    self.level_labels = {}
-    self.smart_labels = {}
-    self.chance_labels = {}
+    self.row_bindings = {}
     self.header_labels = {}
 
     local xml = CScriptXmlInit()
     xml:ParseFile("ui_compass_station_dialog.xml")
+    self.xml = xml
 
     self.back = xml:InitFrame("background", self)
     self.title = xml:InitTextWnd("title", self.back)
@@ -32,25 +30,12 @@ function UICompassStation:__init() super()
     self.header_labels.sublocation = xml:InitTextWnd("txt_header_sublocation", self.back)
     self.header_labels.success = xml:InitTextWnd("txt_header_success", self.back)
 
-    for i = 1, MAX_DESTINATIONS do
-        local id = "btn_dest_" .. tostring(i)
-        local btn = xml:Init3tButton(id, self.back)
-        self.buttons[i] = btn
-        self:Register(btn, id)
-
-        self.level_labels[i] = xml:InitTextWnd("txt_dest_level_" .. tostring(i), self.back)
-        self.smart_labels[i] = xml:InitTextWnd("txt_dest_smart_" .. tostring(i), self.back)
-        self.chance_labels[i] = xml:InitTextWnd("txt_dest_chance_" .. tostring(i), self.back)
-    end
-
+    self.scroll = xml:InitScrollView("destinations", self.back)
+    self.btn_home = xml:Init3tButton("btn_home", self.back)
     self.btn_close = xml:Init3tButton("btn_close", self.back)
+    self:Register(self.btn_home, "btn_home")
     self:Register(self.btn_close, "btn_close")
-
-    self:AddCallback("btn_dest_1", ui_events.BUTTON_CLICKED, self.Select1, self)
-    self:AddCallback("btn_dest_2", ui_events.BUTTON_CLICKED, self.Select2, self)
-    self:AddCallback("btn_dest_3", ui_events.BUTTON_CLICKED, self.Select3, self)
-    self:AddCallback("btn_dest_4", ui_events.BUTTON_CLICKED, self.Select4, self)
-    self:AddCallback("btn_dest_5", ui_events.BUTTON_CLICKED, self.Select5, self)
+    self:AddCallback("btn_home", ui_events.BUTTON_CLICKED, self.SetHome, self)
     self:AddCallback("btn_close", ui_events.BUTTON_CLICKED, self.Close, self)
 end
 
@@ -117,24 +102,76 @@ local function chance_color(dest)
     return COLOR_RISK
 end
 
+function UICompassStation:AddDestination(index, dest)
+    local xml = self.xml
+    local row = xml:InitStatic("destination_row", nil)
+    self.scroll:AddWindow(row, true)
+    local btn = xml:Init3tButton("destination_row:button", row)
+    local region = xml:InitTextWnd("destination_row:region", row)
+    local location = xml:InitTextWnd("destination_row:location", row)
+    local chance = xml:InitTextWnd("destination_row:chance", row)
+
+    local calibrating = dest.calibration_ready == false
+    local region_text = tostring(dest.level_label or dest.label or "")
+    if dest.is_home then
+        region_text = region_text .. " " .. HOME_TAG_COLOR .. gc("st_compass_home_tag")
+    end
+    local location_text = tostring(dest.smart_label or "")
+    set_text(region, region_text)
+    set_text(location, location_text)
+    set_text(chance, chance_text(dest))
+    set_text_color(region, calibrating and COLOR_CALIBRATING or COLOR_LEVEL_READY)
+    set_text_color(location, calibrating and COLOR_CALIBRATING or COLOR_SMART_READY)
+    set_text_color(chance, chance_color(dest))
+    set_label_visible(region, true)
+    set_label_visible(location, location_text ~= "")
+    set_label_visible(chance, true)
+
+    -- Clear() deletes the widgets, but dialog callbacks live until the dialog dies.
+    -- Register each callback once and rebind its station ID when rebuilding the list.
+    local name = "btn_dest_" .. index
+    self:Register(btn, name)
+    local binding = self.row_bindings[index]
+    if not binding then
+        binding = {}
+        self.row_bindings[index] = binding
+        self:AddCallback(name, ui_events.BUTTON_CLICKED, function(dialog)
+            if binding.id then
+                compass_station.teleport_to_station(dialog.source_id, binding.id)
+                dialog:Close()
+            end
+        end, self)
+    end
+    binding.id = dest.id
+end
+
+function UICompassStation:RefreshHomeButton()
+    local current = compass_station.is_home_station(self.source_id)
+    self.btn_home:TextControl():SetText(gc(current and "st_compass_current_home" or "st_compass_set_home"))
+    self.btn_home:Enable(not current)
+end
+
+function UICompassStation:SetHome()
+    if compass_station.set_home_station(self.source_id) then
+        self:Initialize(self.source_id)
+    end
+end
+
 function UICompassStation:Initialize(source_id)
     self.source_id = source_id
-    self.destinations = compass_station.get_destination_options(source_id) or {}
+    local destinations = compass_station.get_destination_options(source_id) or {}
+    local has_destinations = #destinations > 0
 
+    self:RefreshHomeButton()
     set_text(self.title, gc("st_compass_station"))
-
-    if #self.destinations == 0 then
-        set_text(self.status, gc("st_compass_no_destinations"))
-    else
-        set_text(self.status, gc("st_compass_select_destination"))
-    end
+    set_text(self.status, gc(has_destinations and "st_compass_select_destination" or "st_compass_no_destinations"))
 
     set_text(self.header_labels.location, gc("st_compass_header_location"))
     set_text(self.header_labels.sublocation, gc("st_compass_header_sublocation"))
     set_text(self.header_labels.success, gc("st_compass_header_success"))
-    set_label_visible(self.header_labels.location, #self.destinations > 0)
-    set_label_visible(self.header_labels.sublocation, #self.destinations > 0)
-    set_label_visible(self.header_labels.success, #self.destinations > 0)
+    set_label_visible(self.header_labels.location, has_destinations)
+    set_label_visible(self.header_labels.sublocation, has_destinations)
+    set_label_visible(self.header_labels.success, has_destinations)
 
     local source_status = compass_station.get_station_calibration_status and compass_station.get_station_calibration_status(source_id) or nil
     if source_status and source_status.text and source_status.text ~= "" then
@@ -146,70 +183,12 @@ function UICompassStation:Initialize(source_id)
         set_label_visible(self.source_calibration, false)
     end
 
-    for i = 1, MAX_DESTINATIONS do
-        local btn = self.buttons[i]
-        local level_label = self.level_labels[i]
-        local smart_label = self.smart_labels[i]
-        local chance_label = self.chance_labels[i]
-        local dest = self.destinations[i]
-
-        if dest then
-            local level_text = tostring(dest.level_label or dest.label or "")
-            local smart_text = tostring(dest.smart_label or "")
-
-            set_text(level_label, level_text)
-            set_text(smart_label, smart_text)
-            set_text(chance_label, chance_text(dest))
-            set_text_color(level_label, dest.calibration_ready == false and COLOR_CALIBRATING or COLOR_LEVEL_READY)
-            set_text_color(smart_label, dest.calibration_ready == false and COLOR_CALIBRATING or COLOR_SMART_READY)
-            set_text_color(chance_label, chance_color(dest))
-            set_visible(btn, true)
-            set_label_visible(level_label, true)
-            set_label_visible(smart_label, smart_text ~= "")
-            set_label_visible(chance_label, true)
-        else
-            set_text(level_label, "")
-            set_text(smart_label, "")
-            set_text(chance_label, "")
-            set_text_color(level_label, COLOR_LEVEL_READY)
-            set_text_color(smart_label, COLOR_SMART_READY)
-            set_text_color(chance_label, COLOR_SMART_READY)
-            set_visible(btn, false)
-            set_label_visible(level_label, false)
-            set_label_visible(smart_label, false)
-            set_label_visible(chance_label, false)
-        end
-    end
+    self.scroll:Clear()
+    for _, binding in ipairs(self.row_bindings) do binding.id = nil end
+    for i, dest in ipairs(destinations) do self:AddDestination(i, dest) end
+    set_visible(self.scroll, has_destinations)
 end
 
-function UICompassStation:Select(index)
-    local dest = self.destinations[index]
-    if dest then
-        compass_station.teleport_to_station(self.source_id, dest.id)
-    end
-
-    self:Close()
-end
-
-function UICompassStation:Select1()
-    self:Select(1)
-end
-
-function UICompassStation:Select2()
-    self:Select(2)
-end
-
-function UICompassStation:Select3()
-    self:Select(3)
-end
-
-function UICompassStation:Select4()
-    self:Select(4)
-end
-
-function UICompassStation:Select5()
-    self:Select(5)
-end
 
 function UICompassStation:OnKeyboard(dik, keyboard_action)
     local res = CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
