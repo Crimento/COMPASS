@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="encyclopedia__notes_recipe_compass_station">
+        <text>COMPASS Field Manual I: Relay Stations</text>
+    </string>
+    <string id="st_compass_manual_station_descr">
+        <text>A grease-stained notebook. A hand-drawn transceiver circuit is taped over a Monolith wiring diagram. Someone underlined the same warning on both sheets: do not move the aerial after calibration.</text>
+    </string>
+    <string id="encyclopedia__notes_recipe_compass_station_text">
+        <text>Relay trial, north room. With the transceiver clamped to the bench, both bolts landed on the chalk mark. We moved the bench one tile to the left. The third bolt came back through the cupboard.\n \nMark the landing point beside the set, not under it. Calibrate again if the set moves. The receiving register has room for several stations, but only one entry can be marked HOME. Someone has pencilled a Gauss cell socket into the supply diagram.\n \nA slip of paper is sewn inside the back cover:\n"Brother, if they ask for the second volume, show them the burnt clasps in the stove. Swear you saw me put it in the fire. You know which of the Generators gives the Emission its voice. I went down beneath that one, to the lowest floor of the old laboratory. There, with the Heart of the Zone beating directly overhead, I laid the book. Let the faithless keep the ashes."</text>
+    </string>
+    <string id="st_compass_manual_station_hint">
+        <text>A note in the binding: "Seek the second volume beneath the Heart at the Generators, brother. Leave them the ashes."</text>
+    </string>
+    <string id="encyclopedia__notes_recipe_compass_recall">
+        <text>COMPASS Field Manual II: Personal Recall</text>
+    </string>
+    <string id="st_compass_manual_recall_descr">
+        <text>A pocket manual with a Compass artefact traced on its cover. The fold-out drawing inside shows a cradle small enough to hold in one hand. There is no destination dial.</text>
+    </string>
+    <string id="encyclopedia__notes_recipe_compass_recall_text">
+        <text>Return trial. We took the dial off the portable set. In its place the drawing shows a Compass in a retaining ring, paired to the relay marked HOME. The bearer gets one destination; the bench set keeps the register.\n \nA note beneath the last sketch reads: "I left a square of clean paper on the landing mark before I went out. When I got back, both my boots were on it."</text>
+    </string>
+</string_table>

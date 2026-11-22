@@ -1,0 +1,81 @@
+local STATION = "recipe_compass_station"
+local RECALL = "recipe_compass_recall"
+local sites = {
+    l12u_control_monolith = { section = STATION, pos = { -12.3353, -31.6903, 23.4626 }, lvid = 1439, gvid = 4054 },
+    -- The abandoned lab is part of the Generators map, not the separate Warlab level.
+    l13_generators = { section = RECALL, pos = { 12.6292, -14.3203, -229.7476 }, lvid = 212507, gvid = 3585 },
+}
+
+-- Record the placement, not the object ID: picking up or reading a book can remove the world object.
+local placed = {}
+local visit = 0
+local pending_hint = false
+local RETRY_EVENT = "compass_manuals"
+
+local function place(site)
+    if placed[site.section] then return true end
+    local ok, id = pcall(function()
+        local se = alife_create(site.section, vector():set(unpack(site.pos)), site.lvid, site.gvid)
+        return se and se.id
+    end)
+    if ok and type(id) == "number" and id > 0 and id < 65535 then
+        placed[site.section] = true
+        return true
+    end
+    printf("![COMPASS] Could not place %s: %s", site.section, tostring(id))
+    return false
+end
+
+local function on_first_update()
+    local map = level.name()
+    local site = sites[map]
+    if not site or place(site) then return end
+
+    -- If ALife wasn't ready, try once more this visit. A later entry/load can try again.
+    local queued_visit = visit
+    CreateTimeEvent(RETRY_EVENT, "retry", 2, function()
+        if queued_visit == visit and db.actor and level.name() == map then place(site) end
+        return true
+    end)
+end
+
+local function reset_transient()
+    visit = visit + 1
+    RemoveTimeEvent(RETRY_EVENT, "retry")
+    pending_hint = false
+end
+
+local function placement_flags(saved)
+    local flags = {}
+    for _, site in pairs(sites) do
+        if type(saved) == "table" and saved[site.section] == true then flags[site.section] = true end
+    end
+    return flags
+end
+
+local function on_interaction(kind, _, section)
+    -- The native recipe reader sends this only for an unknown note; it then opens UIRecipe.
+    if kind == "notes" and section == STATION then pending_hint = true end
+end
+
+local function on_gui_hide(name, path)
+    if not pending_hint or name ~= "UIRecipe" or path ~= "item_recipe" then return end
+    pending_hint = false
+    if db.actor and ui_pda_encyclopedia_tab.is_unlocked_note("encyclopedia__notes_" .. STATION) then
+        actor_menu.set_msg(1, "st_compass_manual_station_hint", 6)
+    end
+end
+
+function on_game_start()
+    RegisterScriptCallback("save_state", function(data)
+        data.compass_manuals_placed = placement_flags(placed)
+    end)
+    RegisterScriptCallback("load_state", function(data)
+        placed = placement_flags(data and data.compass_manuals_placed)
+        reset_transient()
+    end)
+    RegisterScriptCallback("actor_on_first_update", on_first_update)
+    RegisterScriptCallback("actor_on_net_destroy", reset_transient)
+    RegisterScriptCallback("actor_on_interaction", on_interaction)
+    RegisterScriptCallback("GUI_on_hide", on_gui_hide)
+end
