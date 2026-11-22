@@ -1,0 +1,13 @@
+compass_station_radio_crepis.dds — inventory artwork by Cr3pis
+
+Source: Cr3pis Icon Pack 3.0.6, Western Goods patch
+https://www.moddb.com/mods/stalker-anomaly/addons/cr3pis-icon-pack
+
+COMPASS uses the wg_military_radio tile from ui_icon_western_goods_tech_crepis.dds,
+not the original Western Goods icon. The 100 x 50 tile at pixel (150, 100) was
+cropped without scaling and given transparent padding for a 128 x 64 DDS.
+
+Cr3pis's permission, as published in the pack README and at https://pastebin.com/fBjRAtv8:
+"You can edit, redistribute and include them in your modpack or your own projects as long as you credit my work."
+
+This artwork retains Cr3pis's terms; it is not relicensed under the COMPASS code license.

@@ -45,10 +45,11 @@ For balance and lore reasons, the station also requires calibration time after p
 - @Grokitach for the G.A.M.M.A modpack
 - @damiansirbu-stalker for an extremely useful modding library providing easy access to many essential things
 - @Aoldri for Hideout Furniture that allowed the base building part in Anomaly in the first place
+- **Cr3pis** for the station kit's 2×1 radio icon, cropped from the Western Goods patch in the [Cr3pis Icon Pack](https://www.moddb.com/mods/stalker-anomaly/addons/cr3pis-icon-pack). It is bundled under [Cr3pis's reuse terms](https://pastebin.com/fBjRAtv8); neither Western Goods nor the icon pack is required.
 - OpenAI Codex for most of the technical parts and code review
 
 ## TODO
 
 - Create an actual model for the station instead of reusing the `transiver` Anomaly prop
-- Add device icon (currently reuses the Compass artifact icon)
+- Optionally offer higher-resolution radio artwork via FOMOD. The bundled icon uses the same 2×1 footprint with or without HD Icons Framework.
 - Add more failure destinations
