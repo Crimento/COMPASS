@@ -35,16 +35,32 @@ You can deploy **10 stations by default** across all maps. To change the limit, 
 
 Use a station's menu to fast travel to another station for free. With ten stations deployed, you can choose from nine destinations. Four rows are visible at a time; scroll to see the rest.
 
-Choose **Set this station as home** to mark the station you're using, even if it's your only one. Only one station can be home at a time. From another station, your home appears first in the list with a green `[Home]` tag beside its region; other destinations stay in alphabetical order. The label doesn't affect travel; there's no recall device or fuel yet.
+Choose **Set this station as home** to mark the station you're using, even if it's your only one. Only one station can be home at a time. From another station, your home appears first in the list with a green `[Home]` tag beside its region; other destinations stay in alphabetical order. Marking a station as home does not change station-to-station travel.
 
-For balance and lore reasons, the station also requires calibration time after placement and has a configurable failure chance. Both can be adjusted in MCM.
+Station calibration time and failure chance are configurable in MCM. **During an active emission or psy-storm, station travel always reroutes** to a random reachable point from the failure list, regardless of calibration or MCM odds. The selector shows 0% success if opened during the event; the station checks again when you choose a destination. Normal odds return when the event ends.
+
+### Guiding Compass
+
+Read *COMPASS Field Manual II: Personal Recall* to unlock the **Guiding Compass** (`itm_guiding_compass`) in the workbench's **Devices** category. With **Expert Tools**, combine one bare Compass artefact (`af_compass`), one RF Receiver (`detector_radio`), and one packed station kit (`itm_compass_station`). Crafting uses the kit in your inventory, not a deployed station.
+
+At a deployed station, choose **Set this station as home**. On a surface map, right-click the Guiding Compass in your backpack and choose **Recall to home station**. After the backpack closes, the actor draws the Compass. When the right hand reaches the top of the raise, the Compass attempts to return you to the home's saved landing point, even if it is on another map. No home signal or an underground starting map blocks recall; a home that disappears before the raised-hand cue cannot receive you.
+
+Outside emissions and psy-storms, each valid recall has a **2% chance** to shatter the Compass you activated and send you to a random station failure location instead of home. Set **C.O.M.P.A.S.S → Guiding Compass break chance** in MCM from **0%** to **100%**. If an emission or psy-storm is active **at the raised-hand cue**, you go to a random reachable failure location **without breaking the Compass**, even at 100%. If no failure landing is available during the event, travel is cancelled rather than sending you home.
+
+The Compass sorts with PDAs and NVGs and has no passive artefact properties. GAMMA's four native quick-use slots accept consumables, not this device. Recall uses FDDA Redone's LAM2 animation manager; without it, the item and recipe still work, but recall is unavailable.
+
+**Optional Quick Action Wheel shortcut:** If you use HarukaSai's Quick Action Wheel, install [`optional/quick-action-wheel/gamedata`](optional/quick-action-wheel/gamedata) as an overlay. Select a **custom** wheel tab (tab 1 in the tested GAMMA profile), then right-click the Compass in your backpack and choose **add to wheel**. Open the wheel with your configured key and left-click the Compass to start the same recall gesture. Right-click its wheel entry to remove the shortcut. The base mod does not require the wheel, and the overlay does not change F1–F4 or any keybinds.
+
+The held Compass is drawn at 35% of the world model's size (`compass_prop_scale`). To adjust **where it sits in the glove** without resizing it, change `compass_grip_offset` in [the item config](gamedata/configs/items/items/items_guiding_compass.ltx). Its three values are metres relative to the animated right hand, not the screen. On the stock gesture, a more negative middle value moves the Compass toward the fingers; a less negative value moves it back toward the wrist. Tune in `0.005` (5 mm) steps and restart to check the two-hand pose and the raised right hand. `0, 0, 0` restores the unadjusted grip. Neither setting affects the dropped item or icon. Rigs without a usable right-hand HUD attachment retain the original full-size preview.
+
+By default the handheld uses the stock Compass icon. If you use **MartinLore's Stalker 2 icons** and **HD Inventory Icons Framework**, install `optional/martinlore-s2-icons/gamedata` as an overlay to match that pack's raw Compass instead. Disable the overlay if you disable the icon pack. It changes only the handheld artwork; the packed station keeps its 2×1 radio icon.
 
 ### Field manuals
 
 | Volume | Debug item section | Crafting unlock |
 | --- | --- | --- |
 | *COMPASS Field Manual I: Relay Stations* | `recipe_compass_station` | Deployable station |
-| *COMPASS Field Manual II: Personal Recall* | `recipe_compass_recall` | None yet (planned: handheld return to the home station) |
+| *COMPASS Field Manual II: Personal Recall* | `recipe_compass_recall` | Guiding Compass |
 
 Both volumes use Strelok's Worn Notebook model and its 2×1 inventory icon; the title tells them apart.
 
@@ -52,7 +68,7 @@ Each volume has one hand-placed world copy per save. It appears when you visit i
 
 Choose **Read** to add a volume to your PDA Notes. The first copy is consumed; reading another copy of a known volume leaves it in your inventory. On first reading Volume I, close the recipe viewer to see the short message from its binding. The full Monolithian note is in the Volume I PDA entry, including on saves that already learned it. As with other GAMMA manuals, let the game run for about eight seconds immediately after loading before reading so PDA interactions are active.
 
-The workshop checks Volume I's existing PDA note. Saves that already have it do not need another copy. Knowing only Volume II or the old `recipe_basic_4` (*The Art of Artefacts Fusion Vol. 1*) does not unlock the station.
+The workshop checks each volume's existing PDA note. If you already read a volume, you do not need another copy. Volume I unlocks only the station; Volume II unlocks only the handheld. The old `recipe_basic_4` (*The Art of Artefacts Fusion Vol. 1*) unlocks neither.
 
 ## Credits
 
@@ -71,11 +87,12 @@ The workshop checks Volume I's existing PDA note. Saves that already have it do 
 - [x] Place each book once on its intended map and hide a clue to Volume II in Volume I.
 - [x] Verify both physical copies settle on their intended surfaces and are within pickup range.
 - [x] Make Volume I unlock the Expert Tools recipe for the deployable station.
-- [ ] Make Volume II unlock a new Compass-artefact recall device.
-- [ ] Have the handheld target the designated home station; reject activation in underground labs or when there is no home.
-- [ ] Play the artefact activation gesture and time the recall teleport to it.
+- [x] Make Volume II unlock the craftable Guiding Compass.
+- [x] Have the handheld target the designated home station; reject activation in underground labs or when there is no home.
+- [x] Add the handheld artefact gesture for an in-game grip and timing test.
+- [x] Trigger personal recall at the raised-hand crest of the activation clip (49%).
 - [ ] Charge the station one Gauss cell per trip, not a whole box.
-- [ ] For both devices, make emissions and psy-storms send the traveller to a random eligible landing point instead of the selected station or home.
+- [x] During active emissions and psy-storms, reroute both devices to a random eligible landing point and preserve the Guiding Compass.
 - [ ] Balance crafting and travel costs, then playtest the full progression on top of the per-step checks.
 
 ### Other

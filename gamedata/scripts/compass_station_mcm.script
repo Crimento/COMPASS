@@ -5,6 +5,7 @@ function on_mcm_load()
         gr = {
             { id = "max_stations", type = "track", val = 2, min = 1, max = 50, step = 1, def = 10 },
             { id = "failure_chance", type = "track", val = 2, min = 0, max = 100, step = 1, def = 10 },
+            { id = "guiding_break_chance", type = "track", val = 2, min = 0, max = 100, step = 1, def = 2 },
             { id = "calibration_hours", type = "track", val = 2, min = 0, max = 168, step = 0.5, def = 4 },
             { id = "uncalibrated_one_failure_chance", type = "track", val = 2, min = 0, max = 100, step = 1, def = 25 },
             { id = "uncalibrated_both_failure_chance", type = "track", val = 2, min = 0, max = 100, step = 1, def = 75 },

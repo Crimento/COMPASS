@@ -1,0 +1,46 @@
+; Borrow only the Compass artwork. The modulated device stays in the backpack, not on the artefact belt.
+[itm_guiding_compass]:tch_junk
+kind                                    = i_device
+inv_name                                = st_compass_guiding
+inv_name_short                          = st_compass_guiding
+description                             = st_compass_guiding_descr
+visual                                  = dynamics\artefacts\af_compass.ogf
+icons_texture                           = ui\ui_icon_equipment
+inv_grid_x                              = 17
+inv_grid_y                              = 71
+inv_grid_width                          = 1
+inv_grid_height                         = 1
+inv_grid_scale                          = 1
+inv_weight                              = 4.0
+cost                                    = 74500
+slot                                    = -1
+belt                                    = false
+use_condition                           = false
+use1_functor                            = compass_guiding.raise_label
+use1_action_functor                     = compass_guiding.raise
+use1_modes                              = inventory
+use1_containers                         = actor_bag
+
+; The actor's hands already load dev_hand_artefact_hud_animation.omf.
+; First clip = hands; second clip = the Compass model's own animation.
+[compass_guiding_gesture_hud]:artefact_hud
+item_visual                             = dynamics\artefacts\af_compass.ogf
+item_attached                           = true
+anm_show                                = dev_artefact_draw, idle
+anm_activate                            = dev_artefact_use, idle
+anm_hide                                = dev_artefact_holster, idle
+
+; No artefact_hud parent: play_hud_motion would draw its unscaled item_visual as a second Compass.
+[compass_guiding_gesture_hands]
+hands_position                          = 0, 0, 0
+hands_orientation                       = 0, 0, 0
+hands_position_16x9                     = 0, 0, 0
+hands_orientation_16x9                  = 0, 0, 0
+anm_show                                = dev_artefact_draw
+anm_activate                            = dev_artefact_use
+anm_hide                                = dev_artefact_holster
+; Read by compass_guiding for the HUD attachment only (world model ~49 cm, held target ~17 cm).
+compass_prop_scale                      = 0.35
+; Metres along the animated right-hand anchor's X, Y, Z. At 35% the core sits ~8 cm from its pivot.
+; Negative Y moves it from the wrist toward the fingers on the stock gesture.
+compass_grip_offset                     = -0.010, -0.075, -0.010

@@ -2,6 +2,8 @@
 local SCRIPT = "gamedata/scripts/compass_station.script"
 local ITEM_LTX = "gamedata/configs/items/items/items_compass_station.ltx"
 local LIMIT_KEY = "compass_station/max_stations"
+local BREAK_KEY = "compass_station/guiding_break_chance"
+local BROKEN_NEWS, STORM_NEWS = "st_compass_news_recall_broken", "st_compass_news_storm_reroute"
 local PROP, KIT = "placeable_compass_station", "itm_compass_station"
 local SOURCE, EXTRA = 101, 107
 local SIX = "101,102,103,104,105,106"
@@ -78,7 +80,10 @@ local function boot(w, data, ready)
     local function clock() return w.now end
     local env = setmetatable({
         db = { actor = w.client[0] },
-        ui_mcm = w.options and { get = function(key) return w.options[key] end },
+        ui_mcm = w.options and {
+            get = function(key) return w.options[key] end,
+            set = function(key, value) w.options[key] = value end,
+        },
         level = {
             name = function() return sites[1][1] end,
             object_by_id = function(id) return w.client[tonumber(id)] end,
@@ -111,6 +116,17 @@ local function boot(w, data, ready)
         os = setmetatable({ clock = clock, time = clock }, { __index = os }),
         time_global = function() return w.now * 1000 end,
     }, { __index = _G })
+    if w.event ~= nil then
+        env.xr_conditions = {}
+        if w.event ~= "missing" then
+            env.xr_conditions.surge_started = function(...)
+                w.surge_checks = w.surge_checks + 1
+                eq(select("#", ...), 0, "stock surge_started() arguments")
+                if w.event == "throw" then error("storm state unavailable") end
+                return w.event == "emission" or w.event == "psy-storm"
+            end
+        end
+    end
     env._G = env
     setfenv(assert(loadfile(SCRIPT)), env)()
     env.on_game_start()
@@ -119,8 +135,9 @@ local function boot(w, data, ready)
     if ready then events.actor_on_first_update() end -- compass_on_actor_first_update
 end
 
-local function fixture(startup_lookup, station_count, options)
+local function fixture(startup_lookup, station_count, options, event)
     local w = {
+        event = event, surge_checks = 0,
         server = {}, client = {}, hf = {}, items = {}, releases = {}, creates = 0, previews = 0,
         create_result = "ok", release_result = "ok", now = 86400, lookup = startup_lookup, options = options,
     }
@@ -132,7 +149,7 @@ local function fixture(startup_lookup, station_count, options)
         stations[tostring(id)] = {
             id = id, level = level, label = level, level_label = level, level_id = level_id,
             pos = copy(pos), lvid = lv, gvid = gv, placed_at = 36000 + i,
-            station_pos = { pos[1] + 1, pos[2], pos[3] }, station_lvid = lv, station_gvid = gv,
+            station_pos = { pos[1] + 1, pos[2], pos[3] }, station_lvid = lv + 1, station_gvid = gv + 1,
             calibration_started_at = 36000 + i,
         }
         w.server[id], w.hf[id] = server(id, PROP), { compass_registered = true }
@@ -349,6 +366,564 @@ test("a fresh HF spawn at the same station ID does not inherit home", function()
     eq(w.api.set_home_station(SOURCE), true, "newly placed station is selectable")
 end)
 
+local function recall_fixture(home, options, event)
+    local w = fixture(nil, 2, options or { [BREAK_KEY] = 0, ["compass_station/failure_chance"] = 100 }, event)
+    local api, actor = w.api, w.api.db.actor
+    if home then assert(api.set_home_station(home)) end
+    w.map = sites[1][1]
+    w.moves, w.timers, w.news, w.effects, w.sounds = {}, {}, {}, {}, {}
+    w.weather = { [sites[1][1]] = "atmosfear", [sites[2][1]] = "atmosfear", labx8 = "indoor" }
+    local ini = {
+        line_exist = function(_, section, name) return section == "level_maps_single" and w.weather[name] ~= nil end,
+        r_string_ex = function(_, name, key) return key == "weathers" and w.weather[name] end,
+    }
+    api.game_ini = function() return ini end
+    api.level.name = function() return w.map end
+    api.xcombat = { is_indoor = function() return true end } -- a building on a surface map
+    w.draws = 0
+    api.math = setmetatable({ random = function(...)
+        w.draws = w.draws + 1
+        assert(w.random, "unexpected RNG draw")
+        return w.random(...)
+    end }, { __index = math })
+    api.vector = function() return { set = function(_, x, y, z) return { x = x, y = y, z = z } end } end
+    api.xpda = { send = function(_, msg) table.insert(w.news, msg) end }
+    api.level.add_pp_effector = function(name) table.insert(w.effects, name) end
+    api.sound_object = { s2d = 1 }
+    api.xr_sound = { get_safe_sound_object = function(path)
+        return { play_no_feedback = function() table.insert(w.sounds, path) end }
+    end }
+    actor.alive = function() return not w.dead end
+    actor.position = function() return { x = 1, y = 2, z = 3 } end
+    actor.set_actor_position = function(_, pos) table.insert(w.moves, { kind = "local", pos = pos }) end
+    api.ChangeLevel = function(pos, lv, gv, angle, anim)
+        table.insert(w.moves, { kind = "remote", pos = pos, lv = lv, gv = gv, angle = angle, anim = anim })
+    end
+    api.CreateTimeEvent = function(_, _, delay, action) table.insert(w.timers, { delay = delay, action = action }) end
+    return w
+end
+
+local function expect_no_trip(w)
+    eq(#w.moves, 0, "no movement")
+    eq(#w.timers, 0, "no delayed travel")
+    eq(#w.effects, 0, "no visual effects")
+    eq(#w.sounds, 0, "no activation sound")
+    eq(snapshot(w).compass_data.pending_arrival_effect, nil, "no armed arrival effect")
+    eq(w.api.COMPASS_STATE.last_teleport_clock, 0, "no cooldown spent")
+end
+
+local function expect_blocked_recall(w, message)
+    -- Exercise the cue first: a second preflight must not be needed to catch a stale home.
+    local breaks, checks = 0, w.surge_checks
+    local function try_break() breaks = breaks + 1; return true end
+    local function cue() return w.api.recall_home(try_break) end
+    for _, call in ipairs({ cue, w.api.can_recall_home }) do
+        local count = #w.news
+        eq(call(), false, "ineligible recall")
+        eq(#w.news, count + 1, "rejection notice")
+        eq(w.news[#w.news], message, "rejection reason")
+    end
+    eq(w.surge_checks, checks, "ineligible recall did not consult the storm detector")
+    eq(breaks, 0, "no break attempt on an ineligible recall")
+    eq(w.draws, 0, "no RNG before eligibility")
+    expect_no_trip(w)
+end
+
+local function expect_position(move, pos)
+    for i, axis in ipairs({ "x", "y", "z" }) do
+        eq(move.pos[axis], pos[i], "landing " .. axis)
+    end
+end
+
+local function has_news(w, id)
+    for _, msg in ipairs(w.news) do if msg == id then return true end end
+    return false
+end
+
+local function expect_recall_move(w, kind, pos, failure_news)
+    eq(#w.moves, 1, "one move at cue")
+    eq(#w.timers, 0, "recall never schedules a move")
+    eq(w.moves[1].kind, kind, "travel method")
+    expect_position(w.moves[1], pos)
+    eq(table.concat(w.effects), "teleport.ppe", "departure effect")
+    eq(table.concat(w.sounds), failure_news and [[compass\teleport_fail]] or [[compass\teleport_success]], "activation sound")
+    eq(has_news(w, BROKEN_NEWS), failure_news == BROKEN_NEWS, "guiding break notice")
+    eq(has_news(w, STORM_NEWS), failure_news == STORM_NEWS, "storm reroute notice")
+end
+
+test("recall from a surface interior to local home moves at the cue and spends the travel cooldown", function()
+    local w = recall_fixture(SOURCE, nil, false)
+    w.options["compass_station/calibration_hours"] = 168
+    w.events.on_option_change()
+    eq(w.api.get_station_calibration_status(SOURCE).ready, false, "home still calibrating")
+    eq(w.api.can_recall_home(), true, "click preflight")
+    expect_no_trip(w)
+    eq(#w.news, 0, "silent successful preflight")
+    eq(w.api.recall_home(), true, "local cue")
+    eq(w.draws, 0, "zero guiding risk does not roll the station's 100% risk")
+    expect_recall_move(w, "local", sites[1][3])
+    eq(snapshot(w).compass_data.pending_arrival_effect, nil, "no cross-level arrival on local recall")
+    w.options[BREAK_KEY], w.event = 50, "emission"
+    w.events.on_option_change()
+    local checks = w.surge_checks
+    eq(w.api.can_recall_home(), false, "cooldown prevents a second activation")
+    eq(w.news[#w.news], "st_compass_news_local_actor_unavailable", "cooldown notice")
+    eq(w.api.recall_home(), false, "cooldown also checked at cue")
+    eq(w.surge_checks, checks, "cooldown rejects before storm detection")
+    eq(w.draws, 0, "cooldown rejects before the break roll")
+    expect_recall_move(w, "local", sites[1][3])
+    w.now = w.now + 2
+    eq(w.api.can_recall_home(), true, "available after the existing cooldown")
+end)
+
+test("cue re-resolves a newly designated offline home and arms its one-shot cross-level arrival", function()
+    local w = recall_fixture(SOURCE)
+    eq(w.api.can_recall_home(), true, "click with local home")
+    assert(w.api.set_home_station(102))
+    eq(w.client[102], nil, "remote prop is offline")
+    w.lookup = "throw" -- inconclusive, not grounds for discarding the saved station
+    local saved, change_level = nil, w.api.ChangeLevel
+    w.api.ChangeLevel = function(...)
+        saved = snapshot(w) -- the engine may save/leave the level inside this call
+        return change_level(...)
+    end
+    eq(w.api.recall_home(), true, "remote cue")
+    expect_recall_move(w, "remote", sites[2][3])
+    eq(w.moves[1].lv, sites[2][4], "saved landing level vertex")
+    eq(w.moves[1].gv, sites[2][5], "saved landing game vertex")
+    eq(w.moves[1].anim, false, "no engine travel animation/delay")
+    eq(saved.compass_data.home_station_key, "102", "unconfirmed lookup preserved home")
+    eq(saved.compass_data.pending_arrival_effect.target, sites[2][1], "arrival armed before transition")
+    w.events.load_state(saved)
+    w.events.actor_on_first_update()
+    w.events.actor_on_first_update()
+    eq(table.concat(w.effects, ","), "teleport.ppe,fade_in.ppe", "arrival plays once")
+    eq(#w.moves, 1, "load does not replay travel")
+end)
+
+test("a registered network with no designated home does not recall", function()
+    expect_blocked_recall(recall_fixture(nil, nil, "emission"), "st_compass_news_recall_no_home")
+end)
+
+for _, case in ipairs({
+    { "picked up", function(w) assert(w.api.station_picked_up(102) ~= false) end },
+    { "missing from ALife", function(w) w.server[102] = nil end },
+    { "reused by another prop", function(w) w.server[102] = server(102, "placeable_workbench") end },
+}) do
+    test("recall rejects a home " .. case[1] .. " after the click", function()
+        local w = recall_fixture(102, { [BREAK_KEY] = 50 }, "emission")
+        eq(w.api.can_recall_home(), true, "remote home initially ready")
+        case[2](w)
+        expect_blocked_recall(w, "st_compass_news_recall_no_home")
+        eq(snapshot(w).compass_data.home_station_key, nil, "removed home is forgotten")
+        expect_saved(w, "101")
+    end)
+end
+
+for _, case in ipairs({
+    { "underground start", "recall_underground", function(w) w.map = "labx8" end },
+    { "unlisted source level", "local_actor_unavailable", function(w) w.map = "not_a_map" end },
+    { "unreadable source level", "local_actor_unavailable", function(w) w.map = nil end },
+    { "unavailable map data", "local_actor_unavailable", function(w) w.api.game_ini = nil end },
+    { "dead actor", "local_actor_unavailable", function(w) w.dead = true end },
+    { "missing actor", "local_actor_unavailable", function(w) w.api.db.actor = nil end },
+    { "actor unloading", "local_actor_unavailable", function(w) w.events.actor_on_net_destroy(); w.lookup = "warming" end },
+    { "missing ChangeLevel", "change_level_unavailable", function(w) w.api.ChangeLevel = nil end },
+    { "missing local mover", "local_actor_unavailable", function(w)
+        w.map, w.api.db.actor.set_actor_position = sites[2][1], nil
+    end },
+}) do
+    test("recall rechecks eligibility at the cue: " .. case[1], function()
+        local w = recall_fixture(102, { [BREAK_KEY] = 50 }, "psy-storm")
+        eq(w.api.can_recall_home(), true, "eligible at click")
+        case[3](w)
+        expect_blocked_recall(w, "st_compass_news_" .. case[2])
+        eq(snapshot(w).compass_data.home_station_key, "102", "ineligibility does not forget home")
+    end)
+end
+
+test("a malformed saved landing or unknown target map blocks recall without pruning home", function()
+    local w = recall_fixture(102, { [BREAK_KEY] = 50 }, "emission")
+    local good = snapshot(w)
+    for _, change in ipairs({ { "level", "not_a_map" }, { "pos", {} }, { "pos", 123 }, { "pos", { 0, 0/0, 1 } },
+        { "lvid", 4294967295 }, { "gvid", 65535 }, { "gvid", "bad" } }) do
+        local data = copy(good)
+        data.compass_data.stations["102"][change[1]] = change[2]
+        w.events.load_state(data)
+        w.events.actor_on_first_update()
+        expect_blocked_recall(w, "st_compass_news_destination_unavailable")
+        eq(w.api.is_home_station(102), true, "bad endpoint is not evidence of stale identity")
+    end
+end)
+
+test("recall reports engine travel failures at the cue and disarms failed arrival", function()
+    local w = recall_fixture(SOURCE)
+    w.api.db.actor.set_actor_position = function() error("move failed") end
+    eq(w.api.recall_home(), false, "failed local move")
+    eq(w.news[#w.news], "st_compass_news_local_failed", "local error notice")
+    w.now = w.now + 2
+    assert(w.api.set_home_station(102))
+    w.api.ChangeLevel = function() error("transfer failed") end
+    eq(w.api.recall_home(), false, "failed remote move")
+    eq(w.news[#w.news], "st_compass_news_teleport_failed", "remote error notice")
+    eq(snapshot(w).compass_data.pending_arrival_effect, nil, "failed transfer is not an arrival")
+    eq(#w.timers, 0, "no deferred retry")
+end)
+
+-- The station landings in sites are deliberately rounded; a misroute on the
+-- very same map must use the pool's coordinates, not the registered station's.
+local failure_landings = { -- keyed by game vertex, not by index in the pool
+    [371]  = { map = "l01_escape", lv = 12462, pos = { -249.9144, -24.8004, -134.4030 } },
+    [1396] = { map = "k01_darkscape", lv = 803359, pos = { 367.8673, 22.0445, 282.6068 } },
+    [1093] = { map = "k01_darkscape", lv = 654818, pos = { 238.2950, -3.7696, 561.0049 } },
+    [3725] = { map = "l04u_labx18", lv = 1858, pos = { -7.7027, 18.0479, 1.0191 } },
+}
+
+local function set_chance_roll(w, fraction)
+    local next_draw = w.draws + 1
+    w.random = function(...)
+        if w.draws == next_draw then
+            eq(select("#", ...), 0, "percentage roll uses math.random()")
+            return fraction
+        end
+        return math.random(...) -- only the chance draw is scripted, not the choice of landing
+    end
+end
+
+for _, case in ipairs({
+    { name = "just below the legacy 2% default", roll = 0.0199, breaks = 1 },
+    { name = "at the legacy 2% default", roll = 0.02, breaks = 0 },
+    { name = "below an explicit saved 37%", saved = 37, roll = 0.36, breaks = 1 },
+}) do
+    test("without MCM: cue roll " .. case.name, function()
+        local w = recall_fixture(SOURCE)
+        local saved = snapshot(w)
+        saved.compass_data.config.guiding_break_chance = case.saved
+        w.api.ui_mcm = nil
+        w.events.load_state(saved)
+        w.events.actor_on_first_update()
+        w.events.on_option_change()
+        if case.saved then
+            eq(snapshot(w).compass_data.config.guiding_break_chance, case.saved, "rate preserved without MCM")
+        end
+
+        w.api.ChangeLevel = nil -- only the local Cordon failure landing is reachable
+        eq(w.api.can_recall_home(), true, "eligible at click")
+        eq(w.draws, 0, "no RNG at click")
+        expect_no_trip(w)
+        eq(#w.news, 0, "silent preflight")
+        set_chance_roll(w, case.roll)
+        local breaks = 0
+        eq(w.api.recall_home(function()
+            breaks = breaks + 1
+            expect_no_trip(w)
+            return true
+        end), true, "travel at cue")
+        eq(breaks, case.breaks, "device break calls")
+        if case.breaks == 0 then eq(w.draws, 1, "success uses only the chance draw") end
+        local broken = case.breaks == 1
+        expect_recall_move(w, "local", broken and failure_landings[371].pos or sites[1][3], broken and BROKEN_NEWS)
+        eq(snapshot(w).compass_data.pending_arrival_effect, nil, "local travel has no pending arrival")
+        eq(w.api.is_home_station(SOURCE), true, "recall preserves home")
+        eq(w.api.can_recall_home(), false, "travel spent the cooldown")
+    end)
+end
+
+local function expect_interrupted(w)
+    eq(table.concat(w.news, ","), "st_compass_news_recall_interrupted", "interruption, not a break or travel notice")
+    expect_no_trip(w)
+end
+
+for _, mode in ipairs({ "false", "nil", "throw", "truthy", "missing" }) do
+    test("a break without literal true interrupts: " .. mode, function()
+        local w = recall_fixture(102, { [BREAK_KEY] = 100 })
+        w.random = math.random
+        local calls = 0
+        local function try_break()
+            calls = calls + 1
+            if mode == "truthy" then return 1 end
+            return failure(mode)
+        end
+        eq(w.api.recall_home(mode ~= "missing" and try_break or nil), false, "rejected break")
+        eq(calls, mode == "missing" and 0 or 1, "confirmation calls")
+        expect_interrupted(w)
+        eq(w.api.is_home_station(102), true, "interruption preserves home")
+    end)
+end
+
+local function allow_finite_search(w)
+    w.random = function(...)
+        assert(w.draws < 1000, "unbounded search for a viable landing")
+        return math.random(...)
+    end
+end
+
+-- A reachable home on a known surface map with no failure pool entry of its own.
+local function home_in_pripyat(w)
+    w.weather.l11_pripyat = "atmosfear"
+    local saved = snapshot(w)
+    saved.compass_data.stations["102"].level = "l11_pripyat"
+    w.events.load_state(saved)
+    w.events.actor_on_first_update()
+end
+
+for _, case in ipairs({
+    { "no local mover, remote pool maps unknown", function(w)
+        w.api.db.actor.set_actor_position, w.weather.k01_darkscape = nil, nil
+    end },
+    { "known pool maps all require unavailable ChangeLevel", function(w)
+        w.map, w.api.ChangeLevel = "l11_pripyat", nil
+    end },
+}) do
+    test("no viable failure landing: " .. case[1], function()
+        local w = recall_fixture(102, { [BREAK_KEY] = 100 })
+        home_in_pripyat(w)
+        case[2](w)
+        eq(w.api.can_recall_home(), true, "preflight needs only a viable home")
+        eq(w.draws, 0, "preflight did not sample the pool")
+        expect_no_trip(w)
+        allow_finite_search(w)
+        local calls = 0
+        eq(w.api.recall_home(function() calls = calls + 1; return true end), false, "no break route")
+        eq(calls, 0, "no attempt to destroy the device without a route")
+        expect_interrupted(w)
+        eq(w.api.is_home_station(102), true, "no viable landing does not forget home")
+    end)
+end
+
+test("a live chance change at the cue commits the break before ChangeLevel can save", function()
+    local w = recall_fixture(102, { [BREAK_KEY] = 0, ["compass_station/failure_chance"] = 0 })
+    w.api.db.actor.set_actor_position = nil -- only the two Darkscape pool landings are viable
+    eq(w.api.can_recall_home(), true, "click with break chance disabled")
+    w.options[BREAK_KEY] = 37
+    w.events.on_option_change()
+    set_chance_roll(w, 0.369)
+
+    local breaks, breaks_at_save, saved = 0, nil, nil
+    local change_level = w.api.ChangeLevel
+    w.api.ChangeLevel = function(...)
+        breaks_at_save, saved = breaks, snapshot(w)
+        return change_level(...)
+    end
+    eq(w.api.recall_home(function()
+        breaks = breaks + 1
+        expect_no_trip(w) -- includes the arrival latch and cooldown, not just the mover
+        return true
+    end), true, "rerouted at cue")
+    eq(breaks_at_save, 1, "break already confirmed inside ChangeLevel")
+    eq(breaks, 1, "one break for the trip")
+    local move = assert(w.moves[1], "missing remote move")
+    local landing = assert(failure_landings[move.gv], "not a pool game vertex")
+    eq(landing.map, sites[2][1], "failure can land on the intended home's level")
+    eq(move.lv, landing.lv, "pool level vertex")
+    expect_recall_move(w, "remote", landing.pos, BROKEN_NEWS)
+    eq(saved.compass_data.home_station_key, "102", "same saved home")
+    eq(saved.compass_data.config.guiding_break_chance, 37, "live rate saved")
+    assert(saved.compass_data.pending_arrival_effect, "arrival not armed at ChangeLevel")
+
+    local draws = w.draws
+    w.map, w.random = landing.map, nil
+    w.events.load_state(saved)
+    w.events.actor_on_first_update()
+    w.events.actor_on_first_update()
+    eq(breaks, 1, "arrival does not break again")
+    eq(w.draws, draws, "arrival does not reroll")
+    eq(#w.moves, 1, "arrival does not replay travel")
+    eq(table.concat(w.effects, ","), "teleport.ppe,fade_in.ppe", "one-shot arrival after a break")
+end)
+
+local function expect_uniform_landings(w, trip)
+    w.weather.l04u_labx18 = "indoor" -- underground is forbidden as an origin, not as a misroute
+    -- Reproducible draws, no assumption about pool order or the picker's RNG signature.
+    math.randomseed(1729)
+    w.random = w.random or math.random
+    local counts, samples = {}, 900
+    for i = 1, samples do
+        trip(i)
+        local move = assert(w.moves[i], "missing misroute")
+        local gv = move.gv or 371 -- a local move supplies only a position; Cordon has just one landing
+        local landing = assert(failure_landings[gv], "outside the known failure landings")
+        eq(move.kind, landing.map == w.map and "local" or "remote", "mover for drawn landing, not intended home")
+        if move.kind == "remote" then eq(move.lv, landing.lv, "pool level vertex") end
+        expect_position(move, landing.pos)
+        counts[gv] = (counts[gv] or 0) + 1
+        if move.kind == "remote" then
+            w.map = landing.map
+            w.events.actor_on_first_update()
+            w.map = sites[1][1] -- start each independent trial back in Cordon
+        end
+        w.now = w.now + 2
+    end
+    for gv, landing in pairs(failure_landings) do
+        -- Cordon, two Darkscape landings and X18: roughly 1/4 each, not 1/3 per map.
+        local n = counts[gv] or 0
+        assert(n > samples * 0.20 and n < samples * 0.30, ("%s gv %d: %d/%d picks"):format(landing.map, gv, n, samples))
+    end
+end
+
+test("failure selection weights viable endpoints, including underground, not maps", function()
+    local w = recall_fixture(102, { [BREAK_KEY] = 100 })
+    local function confirm() return true end
+    expect_uniform_landings(w, function() eq(w.api.recall_home(confirm), true, "viable break route") end)
+end)
+
+test("ordinary station travel keeps its own risk, delay and shared cooldown", function()
+    local w = recall_fixture(102, { [BREAK_KEY] = 100, ["compass_station/failure_chance"] = 0 })
+    w.api.teleport_to_station(SOURCE, 102)
+    eq(#w.moves, 0, "ordinary move deferred")
+    eq(#w.timers, 1, "one ordinary travel event")
+    eq(w.timers[1].delay, 0.35, "existing station delay")
+    eq(w.api.can_recall_home(), false, "station travel is on cooldown")
+    eq(w.timers[1].action(), true, "remove one-shot station timer")
+    eq(#w.moves, 1, "ordinary move at timer")
+    eq(w.moves[1].gv, sites[2][5], "ordinary station destination")
+end)
+
+test("ordinary station failure is still a delayed misalignment, not a guiding break", function()
+    local w = recall_fixture(102) -- station risk 100%, guiding risk 0%
+    w.random = math.random
+    w.api.teleport_to_station(SOURCE, 102)
+    eq(#w.moves, 0, "station failure is not dispatched at cue")
+    eq(#w.timers, 1, "one delayed misroute")
+    eq(w.timers[1].action(), true, "one-shot station event")
+    eq(#w.moves, 1, "station move at timer")
+    eq(table.concat(w.sounds), [[compass\teleport_fail]], "station failure sound")
+    eq(has_news(w, "st_compass_news_signal_misalignment"), true, "station failure notice")
+    eq(has_news(w, "st_compass_news_recall_broken"), false, "no device break notice")
+end)
+
+local function confirm_station_trip(w, dest)
+    local moves, timers = #w.moves, #w.timers
+    w.api.teleport_to_station(SOURCE, dest)
+    eq(#w.moves, moves, "confirmation defers station travel")
+    eq(#w.timers, timers + 1, "one station timer")
+    local timer = w.timers[timers + 1]
+    eq(timer.delay, 0.35, "ordinary station delay")
+    eq(timer.action(), true, "one-shot timer")
+    eq(#w.moves, moves + 1, "one move at timer")
+end
+
+-- The normal odds roll consumes random(); the pool picker may still draw indices.
+local function landing_rng(...)
+    assert(select("#", ...) > 0, "storm consumed a percentage roll")
+    return math.random(...)
+end
+
+local function expect_settings(w, original)
+    local config = snapshot(w).compass_data.config
+    for key, value in pairs(original) do
+        eq(w.options[key], value, "unchanged MCM " .. key)
+        eq(config[key:match("[^/]+$")], value, "unchanged saved " .. key)
+    end
+end
+
+local storm_options = {
+    [BREAK_KEY] = 100, ["compass_station/failure_chance"] = 13,
+    ["compass_station/calibration_hours"] = 168, ["compass_station/uncalibrated_both_failure_chance"] = 37,
+}
+
+test("an emission starting after selector build overrides station odds at confirmation", function()
+    local w = recall_fixture(102, copy(storm_options), false)
+    local row = assert(w.api.get_destination_options(SOURCE)[1])
+    eq(row.failure_chance, 37, "both stations still calibrating")
+    eq(row.success_chance, 63, "clear selector odds")
+    eq(w.draws, 0, "selector did not roll")
+    w.event, w.random = "emission", landing_rng
+    expect_uniform_landings(w, function(i)
+        confirm_station_trip(w, row.id)
+        eq(w.sounds[i], [[compass\teleport_fail]], "storm station sound")
+        eq(w.news[i], STORM_NEWS, "storm station notice")
+        if i == 1 then expect_settings(w, storm_options) end -- before arrival can resync options
+    end)
+    eq(has_news(w, "st_compass_news_signal_misalignment"), false, "not an ordinary station failure")
+    w.event = false
+    set_chance_roll(w, 0.99)
+    confirm_station_trip(w, row.id)
+    expect_position(w.moves[#w.moves], sites[2][3])
+    eq(w.sounds[#w.sounds], [[compass\teleport_success]], "ordinary travel resumes after the emission")
+end)
+
+for _, case in ipairs({
+    { "local", 37, 371, "emission" }, { "remote", 100, 3725, "psy-storm" },
+}) do
+    local kind, chance, gv, event = unpack(case)
+    test(event .. " starting after click reroutes the handheld at cue: " .. kind, function()
+        local settings = copy(storm_options)
+        settings[BREAK_KEY] = chance
+        local w = recall_fixture(102, copy(settings), false)
+        home_in_pripyat(w)
+        w.weather.k01_darkscape = nil -- the intended home is reachable, but is not a pool landing
+        if kind == "remote" then
+            w.api.db.actor.set_actor_position, w.weather.l04u_labx18 = nil, "indoor" -- only X18 is viable
+        end
+        local checks = w.surge_checks
+        eq(w.api.can_recall_home(), true, "clear preflight")
+        eq(w.surge_checks, checks, "preflight did not consult storm state")
+        expect_no_trip(w)
+        w.event, w.random = event, landing_rng
+        local calls = 0
+        eq(w.api.recall_home(function() calls = calls + 1; return false end), true, "storm trip at cue")
+        eq(calls, 0, "no attempt to break the device")
+        expect_recall_move(w, kind, failure_landings[gv].pos, STORM_NEWS)
+        if kind == "remote" then
+            eq(w.moves[1].gv, gv, "X18 game vertex")
+            eq(w.moves[1].lv, failure_landings[gv].lv, "X18 level vertex")
+        end
+        eq(w.api.is_home_station(102), true, "reroute preserves home")
+        expect_settings(w, settings)
+    end)
+end
+
+test("neither device falls back to its reachable destination when a storm has no landing", function()
+    local w = recall_fixture(102, { [BREAK_KEY] = 0, ["compass_station/failure_chance"] = 0 }, "emission")
+    home_in_pripyat(w)
+    w.api.db.actor.set_actor_position, w.weather.k01_darkscape = nil, nil
+    allow_finite_search(w)
+    eq(w.api.can_recall_home(), true, "Pripyat home itself is reachable")
+    w.api.teleport_to_station(SOURCE, 102)
+    local no_landing = "st_compass_news_storm_no_landing"
+    eq(table.concat(w.news), no_landing, "station abort reason")
+    expect_no_trip(w)
+    local calls = 0
+    eq(w.api.recall_home(function() calls = calls + 1; return true end), false, "handheld abort")
+    eq(calls, 0, "no device break on abort")
+    eq(#w.news, 2, "one notice per aborted activation")
+    eq(w.news[2], no_landing, "handheld abort reason")
+    expect_no_trip(w)
+end)
+
+for _, case in ipairs({
+    { "storm ends before use", "psy-storm", false },
+    { "aggregate missing", "missing", "missing" },
+    { "aggregate throws", "throw", "throw" },
+}) do
+    test("ordinary station and handheld odds: " .. case[1], function()
+        local w = recall_fixture(102, copy(storm_options), case[2])
+        local row = assert(w.api.get_destination_options(SOURCE)[1])
+        local risk = case[2] == "psy-storm" and 100 or 37
+        eq(row.failure_chance, risk, "current selector failure percent")
+        eq(row.success_chance, 100 - risk, "current selector success percent")
+        expect_settings(w, storm_options)
+        w.event = case[3] -- no selector refresh before confirming this row
+        set_chance_roll(w, 0.99)
+        confirm_station_trip(w, row.id)
+        expect_position(w.moves[1], sites[2][3])
+        eq(w.sounds[1], [[compass\teleport_success]], "ordinary station activation")
+        eq(has_news(w, STORM_NEWS), false, "no storm at confirmation")
+        eq(w.api.get_destination_options(SOURCE)[1].success_chance, 63, "ordinary calibration odds restored")
+
+        w.map, w.now, w.event = sites[2][1], w.now + 2, case[2]
+        w.events.actor_on_first_update()
+        eq(w.api.can_recall_home(), true, "queue handheld")
+        w.event = case[3] -- no second click before the cue
+        local calls = 0
+        eq(w.api.recall_home(function() calls = calls + 1; return false end), false, "ordinary 100% break veto")
+        eq(calls, 1, "normal break callback at cue")
+        eq(w.news[#w.news], "st_compass_news_recall_interrupted", "ordinary handheld notice")
+        eq(#w.moves, 1, "no storm fallback after the veto")
+    end)
+end
+
 for _, mode in ipairs({ "warming", "unavailable" }) do
     test("bind before first actor update preserves remote stations (" .. mode .. ")", function()
         local w = fixture(mode)
@@ -526,18 +1101,26 @@ test("kit Place at six, normal pickup, and reservation by a server-only sixth pl
     eq(#w.releases, 0, "limit releases during normal pickup/placement")
 end)
 
-test("MCM exposes the station limit as a numeric track with ten total slots by default", function()
+local function expect_mcm_track(key, min, max, default)
     local mcm = setmetatable({}, { __index = _G })
     setfenv(assert(loadfile("gamedata/scripts/compass_station_mcm.script")), mcm)()
     local page = mcm.on_mcm_load()
     local track
     for _, row in ipairs(page.gr) do
-        if row.id and page.id .. "/" .. row.id == LIMIT_KEY then track = row end
+        if row.id and page.id .. "/" .. row.id == key then track = row end
     end
-    assert(track, "missing MCM option: " .. LIMIT_KEY)
-    for field, value in pairs({ type = "track", val = 2, min = 1, max = 50, step = 1, def = 10 }) do
-        eq(track[field], value, LIMIT_KEY .. "." .. field)
+    assert(track, "missing MCM option: " .. key)
+    for field, value in pairs({ type = "track", val = 2, min = min, max = max, step = 1, def = default }) do
+        eq(track[field], value, key .. "." .. field)
     end
+end
+
+test("MCM exposes the station limit as a numeric track with ten total slots by default", function()
+    expect_mcm_track(LIMIT_KEY, 1, 50, 10)
+end)
+
+test("MCM exposes guiding break chance as a 0-100 percent slider defaulting to 2", function()
+    expect_mcm_track(BREAK_KEY, 0, 100, 2)
 end)
 
 test("legacy save without MCM allows stations seven through ten and refunds the eleventh", function()

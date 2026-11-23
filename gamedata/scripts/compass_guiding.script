@@ -1,0 +1,202 @@
+local DEVICE = "itm_guiding_compass"
+local HUD = "compass_guiding_gesture_hud"
+local HANDS = "compass_guiding_gesture_hands"
+local PROP = "compass_guiding_gesture_prop"
+local TAG = "compass_guiding_gesture"
+local BREAK_REASON = "guiding compass recall failure"
+local HUD_WAIT_LIMIT = 2 -- Seconds before yielding the queue to other equipment.
+local RECALL_CUE = 0.49 -- dev_artefact_use has no motion mark; the raised hand crests at keys 73–74 of 150.
+local motions = { "anm_show", "anm_activate", "anm_hide" }
+local visit = 0
+local prop_phase -- Track the owning action, never the attachment userdata.
+
+local function actor_owns_device(item)
+    local actor = db and db.actor
+    if not (actor and actor:alive() and item and item:section() == DEVICE) then return false end
+    local owner = item:parent()
+    return owner and owner:id() == actor:id()
+end
+
+local function can_raise(item, from_inventory)
+    -- Inventory can queue behind LAM2's backpack, but not an unrelated HUD motion.
+    -- A wheel wrist preview can yield only on add_action; try_start waits for free hands.
+    return actor_owns_device(item) and compass_station and compass_station.can_recall_home and compass_station.recall_home
+        and lam2 and lam2.get_template_action_play_animation
+        and lam2.add_action and lam2.get_action_with_tag and lam2.is_running
+        and game.get_motion_length and game.play_hud_motion and game.hud_motion_allowed
+        and not lam2.get_action_with_tag(TAG) and (not from_inventory or lam2.is_running() or game.hud_motion_allowed())
+end
+
+function raise_label(item)
+    if can_raise(item, true) then return game.translate_string("st_compass_guiding_raise") end
+end
+
+local function detach_prop(phase)
+    -- LAM2 can skip and then exit the same action, or purge one that never entered.
+    if not phase or phase ~= prop_phase then return end
+    prop_phase = nil
+    local actor = db and db.actor
+    if actor and actor.get_attachment and actor.remove_attachment and actor:get_attachment(PROP) then
+        actor:remove_attachment(PROP)
+    end
+end
+
+local function has_motion(sec, phase)
+    return (game.get_motion_length(sec, phase.anm, phase.speed) or 0) > 0
+end
+
+local function attach_prop(phase)
+    local actor = db.actor
+    if not (script_attachment_type and script_attachment_type.Hud and actor.bone_id
+        and actor.add_attachment and actor.get_attachment and actor.remove_attachment and ini_sys) then return false end
+
+    local anchor = ini_sys:r_string_ex("actor_hud", "ancor_0")
+    local bone = anchor and anchor ~= "" and actor:bone_id(anchor, true)
+    if type(bone) ~= "number" or bone < 0 or bone >= 65535 then return false end
+    local model = ini_sys:r_string_ex(HUD, "item_visual")
+    local scale = ini_sys:r_float_ex(HANDS, "compass_prop_scale")
+    if not (model and model ~= "" and scale and scale > 0 and has_motion(HANDS, phase)) then return false end
+
+    local prop = actor:add_attachment(PROP, model)
+    if not prop then return false end
+    prop_phase = phase -- Allows rollback even if a setter is unavailable on this engine.
+    prop:set_type(script_attachment_type.Hud)
+    prop:set_parent_bone(bone)
+    prop:set_scale(scale)
+    if prop.set_position and ini_sys.r_vector and ini_sys:line_exist(HANDS, "compass_grip_offset") then
+        prop:set_position(ini_sys:r_vector(HANDS, "compass_grip_offset"))
+    end
+    return true
+end
+
+local function motion_section(phase)
+    local ok, fitted = pcall(attach_prop, phase)
+    if ok and fitted then return HANDS end -- The attachment plays its own idle.
+    if not ok then
+        detach_prop(phase)
+        printf("![COMPASS] Cannot fit Guiding Compass HUD prop: %s", tostring(fitted))
+    end
+    if has_motion(HUD, phase) then return HUD end
+end
+
+local function live_device(gesture)
+    if gesture.broken or gesture.cancelled or gesture.visit ~= visit or not (db and db.actor) then return end
+    local item = level.object_by_id(gesture.id)
+    if item and item:id() == gesture.id and actor_owns_device(item) then return item end
+end
+
+local function recall_at_cue(gesture, phase)
+    if not live_device(gesture) then return end
+    local function try_break_device()
+        local current = phase
+        phase = nil -- Spend the attempt before a release helper can fail or re-enter.
+        if not current or current.compass_retired then return false end
+        local item = live_device(gesture)
+        if not item then return false end
+        local ok, released
+        if alife_release_id then
+            ok, released = pcall(alife_release_id, gesture.id, BREAK_REASON)
+        elseif alife_release then
+            ok, released = pcall(alife_release, item, BREAK_REASON)
+        end
+        if not ok or released ~= true then return false end
+        gesture.broken = true -- The released ID can still resolve when the holster enters.
+        detach_prop(current)
+        return true
+    end
+    local ok, err = pcall(compass_station.recall_home, try_break_device)
+    phase = nil -- Revoke even an unused callback; it belongs only to this synchronous recall.
+    if not ok then printf("![COMPASS] Guiding Compass recall failed: %s", tostring(err)) end
+end
+
+local function finish_phase(phase)
+    phase.on_execute, phase.compass_retired = nil, true -- Disarm the cue and any in-flight break callback.
+    detach_prop(phase)
+end
+
+local function new_phase(motion, gesture)
+    local action = lam2.get_template_action_play_animation()
+    action.tag, action.sec, action.anm = TAG, HUD, motion
+    action.on_exit = finish_phase
+    action.on_skip = function(self)
+        gesture.cancelled = true
+        finish_phase(self)
+    end
+    if motion == "anm_activate" then
+        action.on_execute = function(self, played)
+            if self.duration > 0 and played >= self.duration * RECALL_CUE then
+                self.on_execute = nil -- Consume the cue before recall can synchronously change levels.
+                recall_at_cue(gesture, self)
+            end
+        end
+    end
+    local enter, execute, exit = action.enter, action.execute, action.exit
+
+    local function try_start(self, elapsed)
+        if not live_device(gesture) then
+            gesture.cancelled = true
+            return lam2.states.fail
+        end
+        -- LAM2 may finish backpack_close before the engine releases its native item_visual.
+        -- Starting a hands-only motion then would keep rendering the bag alongside our prop.
+        if not game.hud_motion_allowed() then
+            if elapsed < HUD_WAIT_LIMIT then return lam2.states.running end
+            gesture.cancelled = true
+            printf("![COMPASS] HUD still busy; skipping Guiding Compass gesture (%s)", motion)
+            return lam2.states.fail
+        end
+
+        self.anm = motion
+        self.sec = motion_section(self)
+        if not self.sec then
+            if motion == "anm_show" then gesture.cancelled = true end
+            self.anm = nil
+            printf("![COMPASS] Missing Guiding Compass HUD motion: %s / %s", HUD, motion)
+            return lam2.states.fail
+        end
+        -- LAM2's clock includes the handoff wait; the clip still gets its full duration.
+        self.execute = function(a, time)
+            if gesture.cancelled or gesture.visit ~= visit then return lam2.states.fail end
+            return execute(a, time - elapsed)
+        end
+        self.exit = exit
+        enter(self)
+        return lam2.states.running
+    end
+    action.enter = function(self)
+        -- While waiting, abort must not stop the previous motion or release its input/FOV.
+        self.anm, self.exit, self.execute = nil, nil, try_start
+        if try_start(self, 0) == lam2.states.fail then self.execute = function() return lam2.states.fail end end
+    end
+    return action
+end
+
+local function queue_recall(item, from_inventory)
+    if not can_raise(item, from_inventory) or not compass_station.can_recall_home() then return false end
+    local gesture = { id = item:id(), visit = visit }
+    if from_inventory and not hide_hud_inventory() then return false end
+    for _, motion in ipairs(motions) do
+        lam2.add_action(new_phase(motion, gesture))
+    end
+    return true
+end
+
+function raise(item)
+    queue_recall(item, true)
+end
+
+-- The optional wheel closes its own UI before calling. No wheel globals are needed here.
+function recall_from_wheel(item)
+    return queue_recall(item, false)
+end
+
+local function invalidate_visit()
+    visit = visit + 1
+    detach_prop(prop_phase)
+end
+
+function on_game_start()
+    RegisterScriptCallback("actor_on_before_death", invalidate_visit)
+    RegisterScriptCallback("actor_on_net_destroy", invalidate_visit)
+    RegisterScriptCallback("load_state", invalidate_visit)
+end

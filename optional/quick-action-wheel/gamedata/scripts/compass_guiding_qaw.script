@@ -1,0 +1,89 @@
+local DEVICE = "itm_guiding_compass"
+local CLASS = "QCompassGuidingWheelOption" -- QAW persists this name and {section}.
+local UI = "UIHaruQAW"
+local option_class, hooked_manager
+
+local function recall_action()
+    local guiding = rawget(_G, "compass_guiding")
+    if guiding and type(guiding.recall_from_wheel) == "function" then return guiding.recall_from_wheel end
+end
+
+local function owned_compass(section, id)
+    local actor = db and db.actor
+    if section ~= DEVICE or not (actor and actor:alive() and level and level.object_by_id) then return end
+    if id == nil then
+        local carried = actor:object(DEVICE)
+        if not carried then return end
+        id = carried:id()
+    end
+    local item = level.object_by_id(id)
+    if item and item:section() == DEVICE then
+        local owner = item:parent()
+        if owner and owner:id() == actor:id() then return item end
+    end
+end
+
+local function make_option(wheel, base)
+    class "QCompassGuidingWheelOption" (base)
+    local option = QCompassGuidingWheelOption
+
+    function option:__init(xml, parent, section)
+        super(xml, parent, section)
+    end
+
+    function option.CanAddToTab(_, section)
+        -- CanAddItem caches positive answers by section. Never cache transient recall eligibility here.
+        return section == DEVICE and recall_action() ~= nil
+    end
+
+    function option:Update()
+        -- Home/gesture preflight belongs to the click, not every HUD frame (rejections can send news).
+        local item = recall_action() and owned_compass(self.section)
+        self:GetCellItem():Colorize(item and "def" or "hide")
+    end
+
+    function option:OnClick()
+        local gui = self.parent
+        if not (gui and gui == wheel.GUI and gui.Close and gui.IsShown and gui:IsShown()
+            and gui.options and gui.options[self.idx] == self) then return false end
+        local check_ui = type(Check_UI) == "function" and Check_UI
+        if check_ui and not check_ui(UI) then return false end
+        local item = recall_action() and owned_compass(self.section)
+        if not item then return false end
+
+        local id, actor = item:id(), db.actor
+        gui:Close() -- QAW restores input and time scale and notifies GUI-on-hide listeners here.
+        if gui ~= wheel.GUI or not db or db.actor ~= actor then return false end
+        -- Unregister_UI clears the entry before GUI_on_hide; native IsShown can lag HideDialog.
+        if (check_ui and check_ui(UI)) or (not check_ui and gui:IsShown()) then return false end
+        local recall = recall_action()
+        item = recall and owned_compass(DEVICE, id) -- Never substitute another copy during Close().
+        return item ~= nil and recall(item) == true
+    end
+
+    return option
+end
+
+local function register(manager)
+    if manager and type(manager.classes) == "table" then manager.classes[CLASS] = option_class end
+end
+
+function on_game_start()
+    -- axr_main loads all script namespaces before invoking their start functions, in either order.
+    local wheel = rawget(_G, "haru_quick_action_wheel_mcm")
+    local manager, base = wheel and wheel.TabManager, wheel and wheel.ItemWheelOption
+    if not (class and manager and type(manager.InitClasses) == "function" and base and base.__init
+        and base.GetTabParams and base.GetCellItem and base.OnRightClick) then return end
+
+    if not option_class then option_class = make_option(wheel, base) end
+    if hooked_manager ~= manager then
+        -- InitClasses rebuilds the registry; load_state prunes unknown classes. A first-update timer is too late.
+        local init = manager.InitClasses
+        function manager:InitClasses(...)
+            init(self, ...)
+            register(self)
+        end
+        hooked_manager = manager
+    end
+    register(wheel.TAB_MANAGER) -- QAW may already have constructed this instance.
+end

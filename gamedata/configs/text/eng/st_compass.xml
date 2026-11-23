@@ -15,6 +15,15 @@
             %c[d_red]The device's anomalous origin can sometimes produce unexpected results\n
         </text>
     </string>
+    <string id="st_compass_guiding">
+        <text>Guiding Compass</text>
+    </string>
+    <string id="st_compass_guiding_raise">
+        <text>Recall to home station</text>
+    </string>
+    <string id="st_compass_guiding_descr">
+        <text>The tuning coil of an RF receiver is wound around a Compass. Modulation stripped the artefact of its old properties. Now the pale light at its heart answers only to the frequency of the home relay. If the Compass shatters during recall, the slipstream loses that signal. Scratched into the receiver case: "Brother, it will not show you north. It will show a true believer the way home."</text>
+    </string>
     <string id="st_compass_select_destination">
         <text>Select destination</text>
     </string>
@@ -57,6 +66,12 @@
     <string id="st_compass_news_local_actor_unavailable">
         <text>Player cannot teleport right now</text>
     </string>
+    <string id="st_compass_news_storm_reroute">
+        <text>Interference drowned out the relay signal. Destination unknown.</text>
+    </string>
+    <string id="st_compass_news_storm_no_landing">
+        <text>Interference: no landing point responds. Travel cancelled.</text>
+    </string>
     <string id="st_compass_news_signal_misalignment">
         <text>Failure detected, destination unknown</text>
     </string>
@@ -77,6 +92,18 @@
     </string>
     <string id="st_compass_news_teleport_failed">
         <text>Critical long-range teleport error</text>
+    </string>
+    <string id="st_compass_news_recall_no_home">
+        <text>No home signal. At a deployed station, choose "Set this station as home".</text>
+    </string>
+    <string id="st_compass_news_recall_broken">
+        <text>The Guiding Compass shattered. Destination unknown.</text>
+    </string>
+    <string id="st_compass_news_recall_interrupted">
+        <text>Recall interrupted. No slipstream formed.</text>
+    </string>
+    <string id="st_compass_news_recall_underground">
+        <text>No signal underground. Return to the surface to use the Guiding Compass.</text>
     </string>
     <string id="st_compass_news_destination_unavailable">
         <text>Error: destination station is not responding</text>
@@ -100,7 +127,13 @@
         <text>Teleport failure chance</text>
     </string>
     <string id="ui_mcm_compass_station_failure_chance_desc">
-        <text>Percentage chance that station travel sends the actor to an unexpected destination.</text>
+        <text>Chance that station travel sends you to an unexpected destination. During an emission or psy-storm, this is always 100%.</text>
+    </string>
+    <string id="ui_mcm_compass_station_guiding_break_chance">
+        <text>Guiding Compass break chance</text>
+    </string>
+    <string id="ui_mcm_compass_station_guiding_break_chance_desc">
+        <text>Chance (%) per recall that the Guiding Compass shatters and sends you to a random failure location instead of home. During an emission or psy-storm, recall is rerouted but the Compass stays intact.</text>
     </string>
     <string id="ui_mcm_compass_station_calibration_hours">
         <text>Calibration time</text>

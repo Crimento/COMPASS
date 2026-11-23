@@ -9,6 +9,7 @@ local ACTIVATION_SUCCESS_SOUND = [[compass\teleport_success]]
 local ACTIVATION_FAILURE_SOUND = [[compass\teleport_fail]]
 local ACTIVATION_SOUND_VOLUME = 2.0
 local NEWS_TITLE = "st_compass_news_title"
+local STORM_REROUTE = "st_compass_news_storm_reroute"
 local NEWS_ICON = "ui_inGame2_PD_Iskatel"
 local TELEPORT_EFFECT = "teleport.ppe"
 local TELEPORT_EFFECT_ID = 2006
@@ -20,6 +21,7 @@ local TELEPORT_COOLDOWN = 2
 
 local DEFAULT_MAX_STATIONS = 10
 local DEFAULT_FAILURE_CHANCE = 10
+local DEFAULT_GUIDING_BREAK_CHANCE = 2
 local GAME_HOUR_SECONDS = 3600
 local DEFAULT_CALIBRATION_HOURS = 4
 local DEFAULT_UNCALIBRATED_ONE_FAILURE_CHANCE = 25
@@ -386,6 +388,7 @@ state.limit_rejections = state.limit_rejections or {}
 state.pending_arrival_effect = state.pending_arrival_effect or nil
 state.config = state.config or {}
 state.config.max_stations = normalize_station_limit(state.config.max_stations)
+state.config.guiding_break_chance = state.config.guiding_break_chance or DEFAULT_GUIDING_BREAK_CHANCE
 state.config.failure_chance = state.config.failure_chance or DEFAULT_FAILURE_CHANCE
 state.config.calibration_hours = state.config.calibration_hours or DEFAULT_CALIBRATION_HOURS
 state.config.uncalibrated_one_failure_chance = state.config.uncalibrated_one_failure_chance or DEFAULT_UNCALIBRATED_ONE_FAILURE_CHANCE
@@ -1285,7 +1288,7 @@ end
 
 local function clamp_number(value, default, min_value, max_value)
     local number = tonumber(value)
-    if number == nil then
+    if number == nil or number ~= number then
         number = default
     end
 
@@ -1317,6 +1320,11 @@ local function sync_config()
         local ok, mcm_failure = pcall(ui_mcm.get, "compass_station/failure_chance")
         if ok and mcm_failure ~= nil then
             failure = tonumber(mcm_failure) or failure
+        end
+
+        local ok_break, chance = pcall(ui_mcm.get, "compass_station/guiding_break_chance")
+        if ok_break and chance ~= nil then
+            state.config.guiding_break_chance = clamp_number(chance, DEFAULT_GUIDING_BREAK_CHANCE, 0, 100)
         end
 
         local ok_calibration, mcm_calibration = pcall(ui_mcm.get, "compass_station/calibration_hours")
@@ -1356,9 +1364,10 @@ local function sync_config()
     state.config.capture_locations = capture_locations
     state.config.capture_key = capture_key
     log_info(
-        "config synced: max_stations=%d failure_chance=%s calibration_hours=%s uncalibrated_one=%s uncalibrated_both=%s capture_locations=%s capture_key=%s",
+        "config synced: max_stations=%d failure_chance=%s guiding_break_chance=%s calibration_hours=%s uncalibrated_one=%s uncalibrated_both=%s capture_locations=%s capture_key=%s",
         state.config.max_stations,
         tostring(failure),
+        tostring(state.config.guiding_break_chance),
         tostring(calibration_hours),
         tostring(uncalibrated_one),
         tostring(uncalibrated_both),
@@ -1381,13 +1390,20 @@ local function roll_failure(chance)
     return roll < chance, roll, chance
 end
 
-local function effective_failure_chance(source, target)
+-- Stock Anomaly's condition checks both live managers (emission and psy-storm), not the weather cycle.
+local function storm_active()
+    local check = xr_conditions and xr_conditions.surge_started
+    return check and optional_value(check) == true
+end
+
+local function effective_failure_chance(source, target, storm)
     local base = tonumber(state.config.failure_chance) or DEFAULT_FAILURE_CHANCE
     local one_uncalibrated = tonumber(state.config.uncalibrated_one_failure_chance) or DEFAULT_UNCALIBRATED_ONE_FAILURE_CHANCE
     local both_uncalibrated = tonumber(state.config.uncalibrated_both_failure_chance) or DEFAULT_UNCALIBRATED_BOTH_FAILURE_CHANCE
     local source_ready = source == nil or station_calibration_info(source).ready
     local target_ready = target == nil or station_calibration_info(target).ready
 
+    if storm then return 100, source_ready, target_ready end
     if not source_ready and not target_ready then
         return math.max(base, both_uncalibrated), source_ready, target_ready
     end
@@ -1404,12 +1420,15 @@ local function success_chance_from_failure(failure_chance)
     return math.max(0, math.min(100, success))
 end
 
-local function random_failure_destination()
-    if #FAILURE_DESTINATIONS == 0 then
-        return nil
+local function random_failure_destination(eligible)
+    local pool = FAILURE_DESTINATIONS
+    if eligible then
+        pool = {}
+        for _, landing in ipairs(FAILURE_DESTINATIONS) do
+            if eligible(landing) then pool[#pool + 1] = landing end
+        end
     end
-
-    return FAILURE_DESTINATIONS[math.random(1, #FAILURE_DESTINATIONS)]
+    if #pool > 0 then return pool[math.random(1, #pool)] end
 end
 
 local function update_station_interaction_data(obj_id, level_name, pos)
@@ -1515,7 +1534,7 @@ local function on_before_key_press(dik, bind, dis, flags)
     end
 end
 
-local function teleport_actor_local(endpoint, pos, reason, from_level, is_failure)
+local function teleport_actor_local(endpoint, pos, reason, from_level, failure_news)
     local actor = db and db.actor
     if not actor then
         log_info("local teleport blocked: db.actor is nil")
@@ -1530,17 +1549,17 @@ local function teleport_actor_local(endpoint, pos, reason, from_level, is_failur
         endpoint.label,
         format_vector(pos)
     )
-    if is_failure then
-        send_news("st_compass_news_signal_misalignment")
+    if failure_news then
+        send_news(failure_news)
     else
         send_news("st_compass_news_shifting_locally", tostring(endpoint.label))
     end
 
     local ok, result = pcall(function()
-        actor:set_actor_position(pos)
+        return actor:set_actor_position(pos)
     end)
 
-    if not ok then
+    if not ok or result == false then
         log_info("local teleport failed: %s", tostring(result))
         send_news("st_compass_news_local_failed")
         return false
@@ -1642,9 +1661,62 @@ local function schedule_teleport_action(reason, action)
     return true
 end
 
-local function teleport_to(endpoint, reason, sound_source_id, is_failure)
+local function on_teleport_cooldown(now)
+    return now - state.last_teleport_clock < TELEPORT_COOLDOWN
+end
+
+local function start_teleport(endpoint, from_level, reason, sound_source_id, failure_news, dispatch)
+    local pos = make_vector(endpoint.pos)
+    local angle = vector():set(0, 0, 0)
+
+    state.last_teleport_clock = os.clock()
+    play_teleport_effect(reason)
+
+    if from_level == endpoint.level then
+        if sound_source_id then
+            play_activation_sound(sound_source_id, "local-teleport", failure_news ~= nil)
+        end
+        return dispatch(reason, function()
+            return teleport_actor_local(endpoint, pos, reason, from_level, failure_news)
+        end)
+    end
+
+    if sound_source_id then
+        play_activation_sound(sound_source_id, "level-teleport", failure_news ~= nil)
+    end
+
+    log_info(
+        "level teleport requested: reason=%s from=%s target=%s level=%s pos=%s lvid=%s gvid=%s",
+        tostring(reason),
+        tostring(from_level),
+        endpoint.label,
+        endpoint.level,
+        format_vector(pos),
+        tostring(endpoint.lvid),
+        tostring(endpoint.gvid)
+    )
+    if failure_news then
+        send_news(failure_news)
+    else
+        send_news("st_compass_news_activating_station", tostring(endpoint.label))
+    end
+
+    return dispatch(reason, function()
+        arm_arrival_effect(reason, endpoint)
+        local ok, result = pcall(ChangeLevel, pos, endpoint.lvid, endpoint.gvid, angle, false)
+        if not ok or result == false then
+            state.pending_arrival_effect = nil
+            log_info("teleport failed: %s", tostring(result))
+            send_news("st_compass_news_teleport_failed")
+            return false
+        end
+        return true
+    end)
+end
+
+local function teleport_to(endpoint, reason, sound_source_id, failure_news)
     local now = os.clock()
-    if now - state.last_teleport_clock < TELEPORT_COOLDOWN then
+    if on_teleport_cooldown(now) then
         log_info(
             "teleport ignored by cooldown: reason=%s remaining=%.2fs",
             tostring(reason),
@@ -1663,56 +1735,13 @@ local function teleport_to(endpoint, reason, sound_source_id, is_failure)
     end
 
     local from_level = current_level_name()
-    local pos = make_vector(endpoint.pos)
-    local angle = vector():set(0, 0, 0)
-
     if from_level ~= endpoint.level and not ChangeLevel then
         log_info("teleport blocked: ChangeLevel is unavailable")
         send_news("st_compass_news_change_level_unavailable")
         return false
     end
 
-    state.last_teleport_clock = now
-    play_teleport_effect(reason)
-
-    if from_level == endpoint.level then
-        if sound_source_id then
-            play_activation_sound(sound_source_id, "local-teleport", is_failure)
-        end
-        return schedule_teleport_action(reason, function()
-            teleport_actor_local(endpoint, pos, reason, from_level, is_failure)
-        end)
-    end
-
-    if sound_source_id then
-        play_activation_sound(sound_source_id, "level-teleport", is_failure)
-    end
-
-    log_info(
-        "level teleport requested: reason=%s from=%s target=%s level=%s pos=%s lvid=%s gvid=%s",
-        tostring(reason),
-        tostring(from_level),
-        endpoint.label,
-        endpoint.level,
-        format_vector(pos),
-        tostring(endpoint.lvid),
-        tostring(endpoint.gvid)
-    )
-    if is_failure then
-        send_news("st_compass_news_signal_misalignment")
-    else
-        send_news("st_compass_news_activating_station", tostring(endpoint.label))
-    end
-
-    return schedule_teleport_action(reason, function()
-        arm_arrival_effect(reason, endpoint)
-        local ok, result = pcall(ChangeLevel, pos, endpoint.lvid, endpoint.gvid, angle, false)
-        if not ok then
-            state.pending_arrival_effect = nil
-            log_info("teleport failed: %s", tostring(result))
-            send_news("st_compass_news_teleport_failed")
-        end
-    end)
+    return start_teleport(endpoint, from_level, reason, sound_source_id, failure_news, schedule_teleport_action)
 end
 
 local function sorted_station_options(source_id)
@@ -1720,6 +1749,7 @@ local function sorted_station_options(source_id)
 
     local source_key = station_key(source_id)
     local source_station = state.stations[source_key]
+    local storm = storm_active()
     local now = game_seconds()
     local out = {}
 
@@ -1729,7 +1759,7 @@ local function sorted_station_options(source_id)
             local valid, err = validate_endpoint(station_to_endpoint(station))
             if valid then
                 local calibration = station_calibration_info(station, now)
-                local failure_chance, source_ready, target_ready = effective_failure_chance(source_station, station)
+                local failure_chance, source_ready, target_ready = effective_failure_chance(source_station, station, storm)
                 local success_chance = success_chance_from_failure(failure_chance)
                 out[#out + 1] = {
                     id = station.id,
@@ -1787,6 +1817,125 @@ function is_home_station(obj_id)
     return key ~= nil and key == state.home_station_key and is_registered_station(key)
 end
 
+-- Anomaly/Atmospherics level_weathers builds its surface set from these game_ini
+-- entries. Read the same data by map name: false is underground, nil is unknown.
+local function surface_map(name)
+    if type(name) ~= "string" or name == "" then return nil end
+    return optional_value(function()
+        local ini = game_ini()
+        if ini:line_exist("level_maps_single", name) then
+            return ini:r_string_ex(name, "weathers") == "atmosfear"
+        end
+    end)
+end
+
+local function valid_vertex_id(id, invalid)
+    return type(id) == "number" and id >= 0 and id < invalid and id == math.floor(id)
+end
+
+local function valid_recall_landing(endpoint, from_level)
+    if not endpoint or type(endpoint.pos) ~= "table" or not validate_endpoint(endpoint) then return false end
+    -- The position and u32/u16 vertices go straight to the engine at the cue.
+    for i = 1, 3 do
+        if not (math.abs(endpoint.pos[i]) < math.huge) then return false end
+    end
+    return valid_vertex_id(endpoint.lvid, invalid_lvid())
+        and valid_vertex_id(endpoint.gvid, xconst and xconst.INVALID_GAME_VERTEX_ID or 65535)
+        and (endpoint.level == from_level or surface_map(endpoint.level) ~= nil)
+end
+
+local function recall_landing_error(endpoint, from_level)
+    if not valid_recall_landing(endpoint, from_level) then return "st_compass_news_destination_unavailable" end
+    if endpoint.level == from_level then
+        if type(db.actor.set_actor_position) ~= "function" then return "st_compass_news_local_actor_unavailable" end
+    elseif type(ChangeLevel) ~= "function" then
+        return "st_compass_news_change_level_unavailable"
+    end
+end
+
+local function random_reachable_landing(from_level)
+    if not (from_level and db and db.actor) then return nil end
+    return random_failure_destination(function(landing) return not recall_landing_error(landing, from_level) end)
+end
+
+local function storm_landing(from_level)
+    local landing = random_reachable_landing(from_level)
+    if not landing then send_news("st_compass_news_storm_no_landing") end
+    return landing
+end
+
+local function recall_endpoint()
+    local key = state.home_station_key
+    if not is_registered_station(key) then
+        send_news("st_compass_news_recall_no_home")
+        return nil
+    end
+
+    local actor = db and db.actor
+    local actor_id = actor_ready and actor and optional_value(function() return actor:alive() and actor:id() end)
+    if not actor_id then
+        send_news("st_compass_news_local_actor_unavailable")
+        return nil
+    end
+
+    local from_level = current_level_name()
+    local surface = surface_map(from_level)
+    if surface == nil then
+        send_news("st_compass_news_local_actor_unavailable")
+        return nil
+    elseif not surface then
+        send_news("st_compass_news_recall_underground")
+        return nil
+    end
+
+    local station = state.stations[key]
+    local endpoint = type(station) == "table" and station_to_endpoint(station)
+    local err = recall_landing_error(endpoint, from_level)
+    if err then
+        send_news(err)
+        return nil
+    end
+    if on_teleport_cooldown(os.clock()) then
+        send_news("st_compass_news_local_actor_unavailable")
+        return nil
+    end
+    return endpoint, from_level, actor_id
+end
+
+-- Click preflight, not a label predicate: rejection sends localized news.
+function can_recall_home()
+    return recall_endpoint() ~= nil
+end
+
+local function travel_at_cue(_, action)
+    return action()
+end
+
+function recall_home(try_break_device)
+    -- Re-resolve at the HUD cue; neither the roll nor the item release belongs in click preflight.
+    local endpoint, from_level, actor_id = recall_endpoint()
+    if not endpoint then return false end
+    init_logger()
+    -- Interference loses the signal, not the device. Don't even roll for breakage during an event.
+    if storm_active() then
+        local landing = storm_landing(from_level)
+        if not landing then return false end
+        return start_teleport(landing, from_level, "guiding-storm", actor_id, STORM_REROUTE, travel_at_cue)
+    end
+    local failure_news
+    if roll_failure(state.config.guiding_break_chance) then
+        endpoint = random_reachable_landing(from_level)
+        -- Commit the exact item release before a cross-level jump can save and tear down the actor.
+        if not endpoint or type(try_break_device) ~= "function" or optional_value(try_break_device) ~= true then
+            send_news("st_compass_news_recall_interrupted")
+            return false
+        end
+        failure_news = "st_compass_news_recall_broken"
+    end
+    local reason = failure_news and "guiding-break" or "home-recall"
+    return start_teleport(endpoint, from_level, reason, actor_id, failure_news, travel_at_cue)
+end
+
 function get_station_calibration_status(obj_id)
     local station = state.stations[station_key(obj_id)]
     if not station then
@@ -1825,36 +1974,40 @@ function teleport_to_station(source_id, dest_id)
     local source_label = source and source.label or tostring(source_id)
     local target_label = target and target.label or tostring(dest_id)
     local reason = string.format("station %s -> %s", tostring(source_id), tostring(dest_id))
-    local is_failure = false
-    local failure_chance, source_ready, target_ready = effective_failure_chance(source, target)
+    -- An event can start or end while the selector is open. Its displayed odds are not a travel decision.
+    local storm = storm_active()
+    local failure_chance, source_ready, target_ready = effective_failure_chance(source, target, storm)
 
     init_logger()
 
     local failed_roll, roll_value, roll_chance = roll_failure(failure_chance)
-    local log_failed_activation = false
-    local rerouted_label = nil
+    local failure_news
     if failed_roll then
-        local failure = random_failure_destination()
+        local failure
+        if storm then
+            failure = storm_landing(current_level_name())
+            if not failure then return end
+        else
+            failure = random_failure_destination()
+        end
         if failure then
             endpoint = failure
-            reason = reason .. " failure"
-            is_failure = true
-            log_failed_activation = true
-            rerouted_label = failure.label
+            reason = reason .. (storm and " storm" or " failure")
+            failure_news = storm and STORM_REROUTE or "st_compass_news_signal_misalignment"
         end
     end
 
-    local started = teleport_to(endpoint, reason, source_id, is_failure)
+    local started = teleport_to(endpoint, reason, source_id, failure_news)
     if not started then
         return
     end
 
-    if log_failed_activation then
+    if failure_news then
         log_activation(
             "station activation failure: source=%s intended=%s rerouted=%s chance=%.2f roll=%.2f success=%.2f source_calibrated=%s destination_calibrated=%s",
             tostring(source_label),
             tostring(target_label),
-            tostring(rerouted_label),
+            tostring(endpoint.label),
             roll_chance,
             roll_value,
             success_chance_from_failure(roll_chance),
@@ -2032,6 +2185,7 @@ function load_state(data)
     local saved_config = loaded and loaded.config
     state.config = saved_config or state.config or {}
     state.config.max_stations = normalize_station_limit(saved_config and saved_config.max_stations)
+    state.config.guiding_break_chance = clamp_number(saved_config and saved_config.guiding_break_chance, DEFAULT_GUIDING_BREAK_CHANCE, 0, 100)
     state.pending_arrival_effect = loaded and loaded.pending_arrival_effect or nil
     state.config.failure_chance = state.config.failure_chance or DEFAULT_FAILURE_CHANCE
     state.config.calibration_hours = state.config.calibration_hours or DEFAULT_CALIBRATION_HOURS
