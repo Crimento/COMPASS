@@ -33,7 +33,9 @@ Read *COMPASS Field Manual I: Relay Stations* to unlock the station in the workb
 
 You can deploy **10 stations by default** across all maps. To change the limit, set **Maximum deployed stations** in the C.O.M.P.A.S.S MCM menu (1–50, including your home station). Lowering the limit leaves existing stations usable. If you're at or above the limit, choosing **Place** leaves the kit in your inventory.
 
-Use a station's menu to fast travel to another station for free. With ten stations deployed, you can choose from nine destinations. Four rows are visible at a time; scroll to see the rest.
+To power a station, carry **Batteries (Gauss)** and choose **Load Gauss batteries** in its menu. A full eight-shot battery gives **100% charge: four outgoing trips at 25% (two shots) each**. Partial boxes work, including odd rounds; the station takes only what fits and uses damaged and old Gauss rounds before regular ones. New stations and those in pre-battery saves start empty. Each deployed station keeps its charge across saves; **packing it up drains the remaining charge**.
+
+Only the **departure** station pays, including when a trip is rerouted. An empty station can still receive travelers, serve as Home, and receive a Guiding Compass recall. With ten stations deployed, you can choose from nine destinations. Four rows are visible at a time; scroll to see the rest.
 
 Choose **Set this station as home** to mark the station you're using, even if it's your only one. Only one station can be home at a time. From another station, your home appears first in the list with a green `[Home]` tag beside its region; other destinations stay in alphabetical order. Marking a station as home does not change station-to-station travel.
 
@@ -91,7 +93,7 @@ The workshop checks each volume's existing PDA note. If you already read a volum
 - [x] Have the handheld target the designated home station; reject activation in underground labs or when there is no home.
 - [x] Add the handheld artefact gesture for an in-game grip and timing test.
 - [x] Trigger personal recall at the raised-hand crest of the activation clip (49%).
-- [ ] Charge the station one Gauss cell per trip, not a whole box.
+- [x] Power each station with Gauss batteries: eight shots stored, two per outgoing trip, none to receive.
 - [x] During active emissions and psy-storms, reroute both devices to a random eligible landing point and preserve the Guiding Compass.
 - [ ] Balance crafting and travel costs, then playtest the full progression on top of the per-step checks.
 

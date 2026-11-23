@@ -54,6 +54,8 @@ function Window:AddCallback(name, event, fn, owner)
 end
 
 local targets = { [101] = {203, 307, 409, 503, 607}, [607] = {503, 203}, [307] = {} }
+local rounds = { [101] = 8, [607] = 0, [307] = 0 }
+local carried = 0
 local home
 local backend = {
     get_destination_options = function(source)
@@ -65,13 +67,32 @@ local backend = {
         end
         return options
     end,
-    teleport_to_station = function(source, dest) record("teleport", source, dest) end,
+    get_station_power = function(source)
+        if rounds[source] ~= nil then return { rounds = rounds[source], capacity = 8, trip_cost = 2 } end
+    end,
+    recharge_station = function(source)
+        record("recharge", source)
+        local added = math.min(carried, 8 - rounds[source])
+        rounds[source], carried = rounds[source] + added, carried - added
+        return added > 0
+    end,
+    teleport_to_station = function(source, dest)
+        record("teleport", source, dest)
+        for _, id in ipairs(targets[source]) do
+            if id == dest and rounds[source] >= 2 then
+                rounds[source] = rounds[source] - 2
+                return true
+            end
+        end
+        return false
+    end,
     is_home_station = function(id) return id == home end,
     set_home_station = function(id) home = id; record("home", id); return true end,
 }
+local translations = { st_compass_home_tag = "[Home]", st_compass_source_power = "Charge %g%% / trips %d" }
 local ui = setmetatable({
     compass_station = backend, GetARGB = argb,
-    game = { translate_string = function(id) return id == "st_compass_home_tag" and "[Home]" or id end },
+    game = { translate_string = function(id) return translations[id] or id end },
     CScriptXmlInit = function() return xml end, Frect = function() return { set = identity } end,
     CUIScriptWnd = Window, super = noop, ui_events = { BUTTON_CLICKED = CLICK },
     Register_UI = function(name) record("register", name) end,
@@ -96,6 +117,9 @@ local function home_state(current)
 end
 local function check_rows(ids)
     local rows = dialog.scroll.rows
+    local visible = #ids > 0
+    assert(dialog.scroll.shown == visible and dialog.scroll.enabled == visible, "wrong list visibility/scroll access")
+    for _, header in pairs(dialog.header_labels) do assert(header.shown == visible, "wrong header visibility") end
     assert(#rows == #ids, ("expected %d scroll rows, got %d"):format(#ids, #rows))
     for i, id in ipairs(ids) do
         local row = rows[i]
@@ -127,6 +151,20 @@ local function click(button)
     assert(dialog.callbacks[name], "missing callback: " .. name)()
 end
 local function row_button(i) return dialog.scroll.rows[i].children["destination_row:button"] end
+local function power_state(percent, trips)
+    local text = percent and ("Charge %s / trips %d"):format(percent, trips) or ""
+    assert(dialog.source_power.shown == (percent ~= nil) and dialog.source_power.text == text,
+        "wrong source charge/trip readout: " .. tostring(dialog.source_power.text))
+    assert(dialog.btn_recharge.enabled == (percent ~= nil and percent ~= "100%"), "wrong recharge availability")
+    for i = 1, #dialog.scroll.rows do
+        assert(row_button(i).enabled == (trips > 0), "wrong departure availability in slot " .. i)
+    end
+end
+local function top_up(source)
+    click(dialog.btn_recharge)
+    expect("recharge", source)
+    assert(dialog:IsShown(), "recharge closed the selector")
+end
 local function travel(slot, source, dest)
     click(row_button(slot))
     expect("teleport", source, dest, "hide", "unregister", "UICompassStation")
@@ -141,32 +179,97 @@ end
 
 open(101)
 local first_count, fifth = registrations, row_button(5).name
-travel(5, 101, 607)
+power_state("100%", 4)
+travel(5, 101, 607) -- receiver has zero rounds
+-- Late events on the now hidden selector must not spend more rounds or change Home.
+dialog.callbacks[fifth]()
+dialog.callbacks[dialog.btn_recharge.name]()
+dialog.callbacks[dialog.btn_home.name]()
+expect()
 
 open(607)
--- No fifth widget now. Even a late named event for its old slot must be inert.
-if dialog.callbacks[fifth] then dialog.callbacks[fifth]() end
+power_state("0%", 0)
+assert(dialog.status.text == "st_compass_news_low_charge", "disabled departures need an explanation")
+-- Events for a removed slot or a visible but disabled one must be inert.
+dialog.callbacks[fifth]()
+dialog.callbacks[row_button(1).name]()
 expect()
 set_home(607)
+carried = 1
+top_up(607)
+power_state("12.5%", 0)
+check_rows(targets[607])
+home_state(true)
+carried = 4
+top_up(607)
+power_state("62.5%", 2)
+rounds[607] = 4 -- changed since the last render; even a no-ammo recharge must refresh
+top_up(607)
+power_state("50%", 2)
 travel(1, 607, 503)
 open(607)
+power_state("25%", 1)
 travel(2, 607, 203)
 
 local pinned = {607, 203, 307, 409, 503}
 open(101, pinned)
+power_state("75%", 3)
 travel(1, 101, 607)
 open(101, pinned)
+power_state("50%", 2)
 set_home(101)
 check_rows(targets[101]) -- same open dialog; former home is unmarked and back in slot five
 travel(5, 101, 607)
 
+open(101)
+power_state("25%", 1)
+table.remove(targets[101], 5) -- backend now denies this still-enabled button
+click(row_button(5))
+expect("teleport", 101, 607)
+assert(dialog:IsShown(), "denied travel closed the selector")
+check_rows(targets[101])
+power_state("25%", 1)
+dialog.callbacks[fifth]()
+expect()
+travel(1, 101, 203)
+open(101)
+power_state("0%", 0) -- four accepted departures since full
+click(dialog.btn_close)
+expect("hide", "unregister", "UICompassStation")
+
 open(307)
+power_state("0%", 0)
+assert(dialog.status.text == "st_compass_no_destinations")
 set_home(307)
-assert(registrations == first_count, "reopening added dialog callbacks")
+carried = 8
+top_up(307) -- Home and recharge work even with no other stations
+power_state("100%", 4)
+assert(registrations == first_count, "reopening or refreshing added dialog callbacks")
 click(dialog.btn_close)
 expect("hide", "unregister", "UICompassStation")
 
 targets[307] = {101, 203, 409, 503, 607, 701, 809, 907, 1009}
 open(307)
+rounds[307] = 1 -- a late click on what was an enabled ninth row
+click(row_button(9))
+expect()
+assert(dialog:IsShown())
+power_state("12.5%", 0)
+check_rows(targets[307])
+rounds[307] = 8 -- likewise, a stale top-up click must not load a full station
+click(dialog.btn_recharge)
+expect()
+power_state("100%", 4)
+rounds[307] = 2 -- an event for the disabled button can refresh, but must not load
+dialog.callbacks[dialog.btn_recharge.name]()
+expect()
+power_state("25%", 1)
 travel(9, 307, 1009)
+
+rounds[101] = nil
+open(101, {307, 203, 409, 503})
+power_state(nil, 0)
+assert(dialog.status.text == "st_compass_source_unavailable", "missing source looked usable")
+click(dialog.btn_close)
+expect("hide", "unregister", "UICompassStation")
 print("station_selector: OK")

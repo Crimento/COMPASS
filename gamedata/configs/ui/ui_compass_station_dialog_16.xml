@@ -1,5 +1,5 @@
 <w>
-    <background x="276" y="210" width="472" height="348" stretch="1">
+    <background x="276" y="182" width="472" height="404" stretch="1">
         <texture>ui_inGame2_hint_wnd_main_window</texture>
     </background>
 
@@ -13,22 +13,29 @@
     <source_calibration x="22" y="80" width="428" height="20" stretch="1" complex_desc="0">
         <text font="letterica16" complex_mode="1" align="c" vert_align="c"/>
     </source_calibration>
-    <status x="22" y="103" width="428" height="24" stretch="1" complex_desc="0">
+    <source_power x="22" y="101" width="428" height="22" stretch="1" complex_desc="0">
+        <text font="letterica16" align="c" vert_align="c"/>
+    </source_power>
+    <btn_recharge x="96" y="126" width="280" height="28" check_mode="0" stretch="1">
+        <text font="letterica18">st_compass_load_gauss</text>
+        <texture>ui_button_ordinary</texture>
+    </btn_recharge>
+    <status x="22" y="159" width="428" height="24" stretch="1" complex_desc="0">
         <text font="letterica18" complex_mode="1" align="c" vert_align="c"/>
     </status>
 
-    <txt_header_location x="52" y="131" width="154" height="20" stretch="1" complex_desc="0">
+    <txt_header_location x="52" y="187" width="154" height="20" stretch="1" complex_desc="0">
         <text font="letterica16" align="r" vert_align="c" r="170" g="170" b="170"/>
     </txt_header_location>
-    <txt_header_sublocation x="214" y="131" width="154" height="20" stretch="1" complex_desc="0">
+    <txt_header_sublocation x="214" y="187" width="104" height="20" stretch="1" complex_desc="0">
         <text font="letterica16" align="l" vert_align="c" r="170" g="170" b="170"/>
     </txt_header_sublocation>
-    <txt_header_success x="354" y="131" width="68" height="20" stretch="1" complex_desc="0">
+    <txt_header_success x="322" y="187" width="100" height="20" stretch="1" complex_desc="0">
         <text font="letterica16" align="r" vert_align="c" r="170" g="170" b="170"/>
     </txt_header_success>
 
     <!-- Four 34-unit rows; the remaining width is reserved for the scrollbar. -->
-    <destinations x="42" y="154" width="410" height="136" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="0"/>
+    <destinations x="42" y="210" width="410" height="136" right_ident="0" left_ident="0" top_indent="0" bottom_indent="0" vert_interval="0" always_show_scroll="0"/>
     <destination_row x="0" y="0" width="388" height="34">
         <button x="0" y="0" width="388" height="30" check_mode="0" stretch="1">
             <texture>ui_button_ordinary</texture>
@@ -44,7 +51,7 @@
         </chance>
     </destination_row>
 
-    <btn_close x="186" y="306" width="101" height="28" check_mode="0" stretch="1">
+    <btn_close x="186" y="362" width="101" height="28" check_mode="0" stretch="1">
         <window_name>button_close</window_name>
         <text font="letterica18">st_close</text>
         <texture>ui_button_ordinary</texture>

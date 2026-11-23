@@ -12,6 +12,7 @@
             The lack of original blueprints and a stable connection to the noosphere made the
             device stationary and added a lengthy calibration requirement, but you won't find a
             faster way to travel around the Zone. \n \n
+            The station holds eight Gauss rounds. Each departure uses two (25%); arrivals need no charge. Packing the station drains its remaining charge. \n \n
             %c[d_red]The device's anomalous origin can sometimes produce unexpected results\n
         </text>
     </string>
@@ -23,6 +24,15 @@
     </string>
     <string id="st_compass_guiding_descr">
         <text>The tuning coil of an RF receiver is wound around a Compass. Modulation stripped the artefact of its old properties. Now the pale light at its heart answers only to the frequency of the home relay. If the Compass shatters during recall, the slipstream loses that signal. Scratched into the receiver case: "Brother, it will not show you north. It will show a true believer the way home."</text>
+    </string>
+    <string id="st_compass_source_power">
+        <text>Source charge: %g%%   |   Departures left: %d</text>
+    </string>
+    <string id="st_compass_load_gauss">
+        <text>Load Gauss batteries</text>
+    </string>
+    <string id="st_compass_source_unavailable">
+        <text>Source station unavailable</text>
     </string>
     <string id="st_compass_select_destination">
         <text>Select destination</text>
@@ -104,6 +114,12 @@
     </string>
     <string id="st_compass_news_recall_underground">
         <text>No signal underground. Return to the surface to use the Guiding Compass.</text>
+    </string>
+    <string id="st_compass_news_low_charge">
+        <text>Departure requires at least 25% charge.</text>
+    </string>
+    <string id="st_compass_news_no_gauss">
+        <text>You need Gauss rounds in your inventory to recharge the station.</text>
     </string>
     <string id="st_compass_news_destination_unavailable">
         <text>Error: destination station is not responding</text>

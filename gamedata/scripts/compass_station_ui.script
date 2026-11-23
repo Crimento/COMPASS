@@ -26,16 +26,20 @@ function UICompassStation:__init() super()
     self.title = xml:InitTextWnd("title", self.back)
     self.status = xml:InitTextWnd("status", self.back)
     self.source_calibration = xml:InitTextWnd("source_calibration", self.back)
+    self.source_power = xml:InitTextWnd("source_power", self.back)
     self.header_labels.location = xml:InitTextWnd("txt_header_location", self.back)
     self.header_labels.sublocation = xml:InitTextWnd("txt_header_sublocation", self.back)
     self.header_labels.success = xml:InitTextWnd("txt_header_success", self.back)
 
     self.scroll = xml:InitScrollView("destinations", self.back)
     self.btn_home = xml:Init3tButton("btn_home", self.back)
+    self.btn_recharge = xml:Init3tButton("btn_recharge", self.back)
     self.btn_close = xml:Init3tButton("btn_close", self.back)
     self:Register(self.btn_home, "btn_home")
+    self:Register(self.btn_recharge, "btn_recharge")
     self:Register(self.btn_close, "btn_close")
     self:AddCallback("btn_home", ui_events.BUTTON_CLICKED, self.SetHome, self)
+    self:AddCallback("btn_recharge", ui_events.BUTTON_CLICKED, self.Recharge, self)
     self:AddCallback("btn_close", ui_events.BUTTON_CLICKED, self.Close, self)
 end
 
@@ -102,11 +106,20 @@ local function chance_color(dest)
     return COLOR_RISK
 end
 
-function UICompassStation:AddDestination(index, dest)
+local function can_depart(power)
+    return power ~= nil and power.rounds >= power.trip_cost
+end
+
+local function can_recharge(power)
+    return power ~= nil and power.rounds < power.capacity
+end
+
+function UICompassStation:AddDestination(index, dest, departure_enabled)
     local xml = self.xml
     local row = xml:InitStatic("destination_row", nil)
     self.scroll:AddWindow(row, true)
     local btn = xml:Init3tButton("destination_row:button", row)
+    btn:Enable(departure_enabled)
     local region = xml:InitTextWnd("destination_row:region", row)
     local location = xml:InitTextWnd("destination_row:location", row)
     local chance = xml:InitTextWnd("destination_row:chance", row)
@@ -136,13 +149,31 @@ function UICompassStation:AddDestination(index, dest)
         binding = {}
         self.row_bindings[index] = binding
         self:AddCallback(name, ui_events.BUTTON_CLICKED, function(dialog)
-            if binding.id then
-                compass_station.teleport_to_station(dialog.source_id, binding.id)
-                dialog:Close()
-            end
+            dialog:Depart(binding.id)
         end, self)
     end
-    binding.id = dest.id
+    binding.id = departure_enabled and dest.id or nil
+end
+
+function UICompassStation:Depart(dest_id)
+    if not dest_id or not self:IsShown() then return end
+    local source_id = self.source_id
+    local power = compass_station.get_station_power(source_id)
+    if can_depart(power) and compass_station.teleport_to_station(source_id, dest_id) then
+        self:Close()
+    else
+        self:Initialize(source_id)
+    end
+end
+
+function UICompassStation:Recharge()
+    if not self:IsShown() then return end
+    local source_id = self.source_id
+    -- A queued click must be both enabled in this view and valid at the source.
+    if self.recharge_enabled and can_recharge(compass_station.get_station_power(source_id)) then
+        compass_station.recharge_station(source_id)
+    end
+    self:Initialize(source_id)
 end
 
 function UICompassStation:RefreshHomeButton()
@@ -152,7 +183,7 @@ function UICompassStation:RefreshHomeButton()
 end
 
 function UICompassStation:SetHome()
-    if compass_station.set_home_station(self.source_id) then
+    if self:IsShown() and compass_station.set_home_station(self.source_id) then
         self:Initialize(self.source_id)
     end
 end
@@ -161,10 +192,26 @@ function UICompassStation:Initialize(source_id)
     self.source_id = source_id
     local destinations = compass_station.get_destination_options(source_id) or {}
     local has_destinations = #destinations > 0
+    local power = compass_station.get_station_power(source_id)
+    local departure_enabled = can_depart(power)
+    local status_key = has_destinations and "st_compass_select_destination" or "st_compass_no_destinations"
+    local power_text = ""
+    if power then
+        power_text = string.format(gc("st_compass_source_power"), 100 * power.rounds / power.capacity,
+            math.floor(power.rounds / power.trip_cost))
+        if has_destinations and not departure_enabled then status_key = "st_compass_news_low_charge" end
+    else
+        status_key = "st_compass_source_unavailable"
+    end
 
     self:RefreshHomeButton()
+    self.recharge_enabled = can_recharge(power)
+    self.btn_recharge:Enable(self.recharge_enabled)
     set_text(self.title, gc("st_compass_station"))
-    set_text(self.status, gc(has_destinations and "st_compass_select_destination" or "st_compass_no_destinations"))
+    set_text(self.status, gc(status_key))
+    set_text(self.source_power, power_text)
+    set_text_color(self.source_power, departure_enabled and COLOR_SMART_READY or COLOR_RISK)
+    set_label_visible(self.source_power, power ~= nil)
 
     set_text(self.header_labels.location, gc("st_compass_header_location"))
     set_text(self.header_labels.sublocation, gc("st_compass_header_sublocation"))
@@ -183,9 +230,9 @@ function UICompassStation:Initialize(source_id)
         set_label_visible(self.source_calibration, false)
     end
 
-    self.scroll:Clear()
     for _, binding in ipairs(self.row_bindings) do binding.id = nil end
-    for i, dest in ipairs(destinations) do self:AddDestination(i, dest) end
+    self.scroll:Clear()
+    for i, dest in ipairs(destinations) do self:AddDestination(i, dest, departure_enabled) end
     set_visible(self.scroll, has_destinations)
 end
 

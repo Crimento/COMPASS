@@ -80,6 +80,12 @@ local function boot(w, data, ready)
     local function clock() return w.now end
     local env = setmetatable({
         db = { actor = w.client[0] },
+        compass_station_fuel = { take_rounds = function(actor, space)
+            w.takes[#w.takes + 1] = { actor = actor, space = space }
+            local taken = math.min(w.fuel, space)
+            w.fuel = w.fuel - taken
+            return taken
+        end },
         ui_mcm = w.options and {
             get = function(key) return w.options[key] end,
             set = function(key, value) w.options[key] = value end,
@@ -135,13 +141,14 @@ local function boot(w, data, ready)
     if ready then events.actor_on_first_update() end -- compass_on_actor_first_update
 end
 
-local function fixture(startup_lookup, station_count, options, event)
+local function fixture(startup_lookup, station_count, options, event, charges)
     local w = {
-        event = event, surge_checks = 0,
+        event = event, surge_checks = 0, takes = {}, fuel = 0,
         server = {}, client = {}, hf = {}, items = {}, releases = {}, creates = 0, previews = 0,
         create_result = "ok", release_result = "ok", now = 86400, lookup = startup_lookup, options = options,
     }
     w.server[0], w.client[0] = server(0, "actor"), client(0, "actor")
+    w.client[0].alive = function() return not w.dead end
     local stations = {}
     for i = 1, station_count or #sites do
         local id = SOURCE + i - 1
@@ -150,7 +157,7 @@ local function fixture(startup_lookup, station_count, options, event)
             id = id, level = level, label = level, level_label = level, level_id = level_id,
             pos = copy(pos), lvid = lv, gvid = gv, placed_at = 36000 + i,
             station_pos = { pos[1] + 1, pos[2], pos[3] }, station_lvid = lv + 1, station_gvid = gv + 1,
-            calibration_started_at = 36000 + i,
+            calibration_started_at = 36000 + i, charge_rounds = charges and charges[id],
         }
         w.server[id], w.hf[id] = server(id, PROP), { compass_registered = true }
     end
@@ -159,14 +166,26 @@ local function fixture(startup_lookup, station_count, options, event)
     return w
 end
 
-local function limited_fixture(limit, station_count)
-    return fixture(nil, station_count, { [LIMIT_KEY] = limit })
+local function limited_fixture(limit, station_count, charges)
+    return fixture(nil, station_count, { [LIMIT_KEY] = limit }, nil, charges)
 end
 
 local function snapshot(w)
     local data = {}
     w.events.save_state(data)
     return copy(data) -- serialize the whole payload, not references into the old module
+end
+
+local function saved_rounds(w, id)
+    return snapshot(w).compass_data.stations[tostring(id)].charge_rounds
+end
+
+local function expect_power(w, id, rounds)
+    local power = w.api.get_station_power(id)
+    eq(type(power), "table", "power status for station " .. id)
+    eq(power.rounds, rounds, "rounds at station " .. id)
+    eq(power.capacity, 8, "station capacity")
+    eq(power.trip_cost, 2, "station trip cost")
 end
 
 local function station_ids(stations)
@@ -366,8 +385,66 @@ test("a fresh HF spawn at the same station ID does not inherit home", function()
     eq(w.api.set_home_station(SOURCE), true, "newly placed station is selectable")
 end)
 
-local function recall_fixture(home, options, event)
-    local w = fixture(nil, 2, options or { [BREAK_KEY] = 0, ["compass_station/failure_chance"] = 100 }, event)
+test("pre-power saves and newly placed stations start empty; unregistered IDs have no power status", function()
+    local w = fixture(nil, 2) -- neither saved record has a charge_rounds field
+    expect_power(w, SOURCE, 0)
+    expect_power(w, 102, 0) -- offline is still a registered receiver
+    eq(w.api.get_station_power(nil), nil, "missing ID")
+    add_extra_prop(w, true)
+    eq(w.api.get_station_power(EXTRA), nil, "unregistered prop")
+    w.fuel = 8
+    eq(w.api.recharge_station(EXTRA), false, "unregistered top-up")
+    eq(#w.takes, 0, "no inventory access for an unknown station")
+    w.events.hf_on_furniture_place(EXTRA)
+    w.api.station_bound(EXTRA)
+    expect_power(w, EXTRA, 0)
+    eq(saved_rounds(w, EXTRA), 0, "new station's saved charge")
+    eq(saved_rounds(w, SOURCE), 0, "legacy station's saved charge")
+    w.server[102] = server(102, "placeable_workbench")
+    eq(w.api.get_station_power(102), nil, "confirmed reused ID is not a station")
+end)
+
+test("power status exposes only whole rounds within capacity even for a malformed saved balance", function()
+    for _, raw in ipairs({ -1, 9, 2.5, "bad" }) do
+        local w = fixture(nil, 1, nil, nil, { [SOURCE] = raw })
+        local rounds = w.api.get_station_power(SOURCE).rounds
+        assert(type(rounds) == "number" and rounds >= 0 and rounds <= 8 and rounds == math.floor(rounds),
+            ("saved %s returned %s rounds"):format(tostring(raw), tostring(rounds)))
+    end
+end)
+
+test("top-up uses the actor and free space, and the rounds belong to the individual station", function()
+    local w = fixture(nil, 2, nil, nil, { [102] = 7 })
+    w.fuel = 3
+    eq(w.api.recharge_station(SOURCE), true, "partial fill")
+    eq(#w.takes, 1, "one take for one top-up")
+    eq(w.takes[1].actor, w.api.db.actor, "inventory owner")
+    eq(w.takes[1].space, 8, "empty station space")
+    expect_power(w, SOURCE, 3)
+    w.api.station_bound(SOURCE)
+    w.api.station_first_update(SOURCE)
+    local saved = snapshot(w)
+    eq(saved.compass_data.stations[tostring(SOURCE)].charge_rounds, 3, "rebind and first update preserve charge")
+    eq(saved.compass_data.stations["102"].charge_rounds, 7, "other station's saved charge")
+    boot(w, saved, true)
+    expect_power(w, SOURCE, 3)
+    expect_power(w, 102, 7)
+
+    eq(w.api.recharge_station(SOURCE), false, "no rounds taken")
+    expect_power(w, SOURCE, 3)
+    w.fuel = 12
+    eq(w.api.recharge_station(SOURCE), true, "finish filling")
+    eq(#w.takes, 3, "one helper call per non-full attempt")
+    eq(w.takes[3].actor, w.api.db.actor, "current actor after reload")
+    eq(w.takes[3].space, 5, "only request remaining space")
+    expect_power(w, SOURCE, 8)
+    eq(w.api.recharge_station(SOURCE), false, "already full")
+    eq(w.fuel, 7, "surplus inventory untouched")
+    expect_power(w, 102, 7)
+end)
+
+local function recall_fixture(home, options, event, charges)
+    local w = fixture(nil, 2, options or { [BREAK_KEY] = 0, ["compass_station/failure_chance"] = 100 }, event, charges)
     local api, actor = w.api, w.api.db.actor
     if home then assert(api.set_home_station(home)) end
     w.map = sites[1][1]
@@ -393,7 +470,6 @@ local function recall_fixture(home, options, event)
     api.xr_sound = { get_safe_sound_object = function(path)
         return { play_no_feedback = function() table.insert(w.sounds, path) end }
     end }
-    actor.alive = function() return not w.dead end
     actor.position = function() return { x = 1, y = 2, z = 3 } end
     actor.set_actor_position = function(_, pos) table.insert(w.moves, { kind = "local", pos = pos }) end
     api.ChangeLevel = function(pos, lv, gv, angle, anim)
@@ -768,7 +844,7 @@ test("failure selection weights viable endpoints, including underground, not map
 end)
 
 test("ordinary station travel keeps its own risk, delay and shared cooldown", function()
-    local w = recall_fixture(102, { [BREAK_KEY] = 100, ["compass_station/failure_chance"] = 0 })
+    local w = recall_fixture(102, { [BREAK_KEY] = 100, ["compass_station/failure_chance"] = 0 }, nil, { [SOURCE] = 2 })
     w.api.teleport_to_station(SOURCE, 102)
     eq(#w.moves, 0, "ordinary move deferred")
     eq(#w.timers, 1, "one ordinary travel event")
@@ -780,7 +856,7 @@ test("ordinary station travel keeps its own risk, delay and shared cooldown", fu
 end)
 
 test("ordinary station failure is still a delayed misalignment, not a guiding break", function()
-    local w = recall_fixture(102) -- station risk 100%, guiding risk 0%
+    local w = recall_fixture(102, nil, nil, { [SOURCE] = 2 }) -- station risk 100%, guiding risk 0%
     w.random = math.random
     w.api.teleport_to_station(SOURCE, 102)
     eq(#w.moves, 0, "station failure is not dispatched at cue")
@@ -792,16 +868,259 @@ test("ordinary station failure is still a delayed misalignment, not a guiding br
     eq(has_news(w, "st_compass_news_recall_broken"), false, "no device break notice")
 end)
 
-local function confirm_station_trip(w, dest)
+local function queue_station_trip(w, source, dest)
     local moves, timers = #w.moves, #w.timers
-    w.api.teleport_to_station(SOURCE, dest)
+    w.api.teleport_to_station(source, dest)
     eq(#w.moves, moves, "confirmation defers station travel")
     eq(#w.timers, timers + 1, "one station timer")
     local timer = w.timers[timers + 1]
     eq(timer.delay, 0.35, "ordinary station delay")
-    eq(timer.action(), true, "one-shot timer")
+    return timer.action
+end
+
+local function confirm_station_trip(w, dest)
+    local moves = #w.moves
+    local depart = queue_station_trip(w, SOURCE, dest)
+    eq(depart(), true, "one-shot timer")
     eq(#w.moves, moves + 1, "one move at timer")
 end
+
+local function station_trip_fixture(source_rounds, target_rounds)
+    return recall_fixture(nil, {
+        [BREAK_KEY] = 0, ["compass_station/failure_chance"] = 0, ["compass_station/calibration_hours"] = 0,
+    }, false, { [SOURCE] = source_rounds, [102] = target_rounds })
+end
+
+test("one loose eight-round Gauss box powers four departures, not five", function()
+    local w = station_trip_fixture(0, 0)
+    hf_place(w, EXTRA, true) -- local receiver; all four departures use the same source
+    local actor, box = w.api.db.actor, client(200, "ammo_gauss")
+    local id, rounds, scans = box:id(), 8, 0
+    w.client[id], w.server[id] = box, server(id, box:section())
+    function box:parent() return actor end
+    function box:ammo_get_count() return rounds end
+    function box:ammo_set_count(n) rounds = n end
+    function actor:iterate_inventory(visit)
+        scans = scans + 1
+        if w.client[id] then visit(self, w.client[id]) end
+    end
+
+    local reentrant
+    local fuel = setmetatable({ alife_release_id = function(box_id, reason)
+        reentrant = w.api.recharge_station(SOURCE)
+        return w.api.alife_release_id(box_id, reason)
+    end }, { __index = w.api })
+    setfenv(assert(loadfile("gamedata/scripts/compass_station_fuel.script")), fuel)()
+    w.api.compass_station_fuel = fuel
+    eq(w.api.recharge_station(SOURCE), true, "fill from the loose box")
+    eq(reentrant, false, "reject refuel during empty-box release")
+    eq(rounds, 0, "box exhausted")
+    expect_power(w, SOURCE, 8)
+    expect_power(w, EXTRA, 0)
+    for remaining = 6, 0, -2 do
+        confirm_station_trip(w, EXTRA)
+        expect_power(w, SOURCE, remaining)
+        expect_power(w, EXTRA, 0)
+        w.now = w.now + 2
+    end
+    eq(w.api.teleport_to_station(SOURCE, EXTRA), false, "fifth departure denied after cooldown")
+    eq(#w.timers, 4, "no fifth timer")
+    eq(#w.moves, 4, "no fifth move")
+    expect_power(w, EXTRA, 0)
+    eq(scans, 1, "only the explicit top-up accessed inventory")
+    eq(#w.releases, 1, "only one item released")
+    eq(w.releases[1].id, id, "released the empty box")
+end)
+
+test("ChangeLevel can save the source debit; replaying the delayed departure does not spend or move twice", function()
+    local w = station_trip_fixture(6, 0)
+    eq(w.api.set_home_station(102), true, "empty receiver can be Home")
+    local saved, change_level = nil, w.api.ChangeLevel
+    w.api.ChangeLevel = function(...)
+        saved = snapshot(w)
+        return change_level(...)
+    end
+    local depart = queue_station_trip(w, SOURCE, 102)
+    w.api.station_first_update(SOURCE) -- a binder refresh is not a new deployment
+    w.api.teleport_to_station(SOURCE, 102) -- still enough rounds, but on cooldown
+    eq(#w.timers, 1, "cooldown blocked a second confirmation")
+    eq(saved_rounds(w, SOURCE), 6, "queuing and a cooldown rejection are free")
+    eq(depart(), true, "one-shot departure")
+    eq(#w.moves, 1, "one departure to empty Home")
+    expect_position(w.moves[1], sites[2][3])
+    eq(saved.compass_data.stations[tostring(SOURCE)].charge_rounds, 4, "source already debited inside ChangeLevel")
+    eq(saved.compass_data.stations["102"].charge_rounds, 0, "empty receiver is free")
+    w.now = w.now + 2 -- cooldown expired and still enough charge for another real trip
+    depart()
+    eq(#w.moves, 1, "duplicate callback did not move again")
+    eq(saved_rounds(w, SOURCE), 4, "exactly one debit")
+end)
+
+test("a local departure spends the last two rounds of the selected source, not the charged receiver", function()
+    local w = station_trip_fixture(5, 7)
+    hf_place(w, EXTRA, true)
+    w.fuel = 2
+    eq(w.api.recharge_station(EXTRA), true, "charge the second local station")
+    local depart = queue_station_trip(w, EXTRA, SOURCE)
+    depart()
+    eq(#w.moves, 1, "one local move")
+    eq(w.moves[1].kind, "local", "local mover")
+    expect_position(w.moves[1], sites[1][3])
+    eq(saved_rounds(w, EXTRA), 0, "selected source depleted")
+    eq(saved_rounds(w, SOURCE), 5, "local receiver untouched")
+    eq(saved_rounds(w, 102), 7, "uninvolved station untouched")
+end)
+
+for _, case in ipairs({
+    { "misalignment", false, 100, "st_compass_news_signal_misalignment" },
+    { "storm reroute", "emission", 0, STORM_NEWS },
+}) do
+    test("a successful station " .. case[1] .. " costs only the source two rounds", function()
+        local w = recall_fixture(102, { ["compass_station/failure_chance"] = case[3] }, case[2], { [SOURCE] = 5, [102] = 7 })
+        w.random = math.random
+        confirm_station_trip(w, 102)
+        eq(has_news(w, case[4]), true, "travel actually rerouted")
+        eq(saved_rounds(w, SOURCE), 3, "rerouted departure cost")
+        eq(saved_rounds(w, 102), 7, "intended receiver did not pay")
+    end)
+end
+
+test("guiding recall to an empty or charged Home does not use station rounds", function()
+    for _, rounds in ipairs({ 0, 7 }) do
+        local w = station_trip_fixture(5, rounds)
+        eq(w.api.set_home_station(102), true, "assign Home regardless of charge")
+        eq(w.api.can_recall_home(), true, "handheld preflight")
+        eq(w.api.recall_home(), true, "handheld can land at Home")
+        expect_recall_move(w, "remote", sites[2][3])
+        eq(saved_rounds(w, SOURCE), 5, "local station did not pay for recall")
+        eq(saved_rounds(w, 102), rounds, "Home did not pay for recall")
+        eq(#w.takes, 0, "recall did not draw from inventory")
+    end
+end)
+
+for _, case in ipairs({ { 0, 102 }, { 1, 102 }, { 6, EXTRA } }) do
+    local rounds, dest = unpack(case)
+    test(("station travel denied without spending: %d source rounds, target %d"):format(rounds, dest), function()
+        local w = station_trip_fixture(rounds, 7)
+        w.fuel = 8 -- neither the actor nor the charged receiver can cover a shortfall
+        w.api.teleport_to_station(SOURCE, dest)
+        expect_no_trip(w)
+        eq(saved_rounds(w, SOURCE), rounds, "denied source balance")
+        eq(saved_rounds(w, 102), 7, "other station balance")
+        eq(#w.takes, 0, "denied travel did not draw from inventory")
+    end)
+end
+
+test("closing a station selector without confirming does not spend rounds", function()
+    local w = station_trip_fixture(4, 0)
+    local opens = 0
+    w.api.compass_station_ui = { start_dialog = function(source)
+        opens = opens + 1
+        eq(w.api.get_destination_options(source)[1].id, 102, "empty destination is offered")
+        -- Dismiss without choosing the row.
+    end }
+    w.api.activate_station(SOURCE)
+    eq(opens, 1, "opened the selector")
+    expect_no_trip(w)
+    eq(saved_rounds(w, SOURCE), 4, "interaction without travel preserves charge")
+end)
+
+for _, case in ipairs({
+    { "source is offline", function(w) w.client[SOURCE] = nil end },
+    { "source client is another prop", function(w) w.client[SOURCE] = client(SOURCE, "placeable_workbench") end },
+    { "actor is on a different map", function(w) w.map = sites[2][1] end },
+    { "actor is dead", function(w) w.dead = true end },
+    { "actor is missing", function(w) w.api.db.actor = nil end },
+    { "actor is unloading", function(w) w.events.actor_on_net_destroy() end },
+}) do
+    test("no top-up when " .. case[1], function()
+        local w = station_trip_fixture(4, 5)
+        w.fuel = 8
+        case[2](w)
+        eq(w.api.recharge_station(SOURCE), false, "reject top-up")
+        eq(#w.takes, 0, "no inventory call without a live local source and actor")
+        eq(saved_rounds(w, SOURCE), 4, "no change to station balance")
+    end)
+    test("no departure when " .. case[1], function()
+        local w = station_trip_fixture(4, 5)
+        case[2](w)
+        w.api.teleport_to_station(SOURCE, 102)
+        eq(#w.timers, 0, "no scheduled departure")
+        eq(#w.moves, 0, "no immediate departure")
+        eq(saved_rounds(w, SOURCE), 4, "no rounds spent")
+    end)
+end
+
+for _, kind in ipairs({ "local", "cross-level" }) do
+    for _, fault in ipairs({ "false", "throw" }) do
+        test(kind .. " engine failure (" .. fault .. ") leaves the source charged", function()
+            local w, dest, calls = station_trip_fixture(6, 3), 102, 0
+            local recharged
+            w.fuel = 8
+            local function fail_move()
+                calls = calls + 1
+                recharged = w.api.recharge_station(SOURCE) -- cannot fill space from a provisional debit
+                return failure(fault)
+            end
+            if kind == "local" then
+                hf_place(w, EXTRA, true)
+                dest, w.api.db.actor.set_actor_position = EXTRA, fail_move
+            else
+                w.api.ChangeLevel = fail_move
+            end
+            local depart = queue_station_trip(w, SOURCE, dest)
+            depart()
+            eq(calls, 1, "attempted the engine move")
+            eq(recharged, false, "refill during movement was rejected")
+            eq(w.fuel, 8, "unused fuel still in inventory")
+            eq(saved_rounds(w, SOURCE), 6, "failed engine call was free")
+            eq(snapshot(w).compass_data.pending_arrival_effect, nil, "no arrival after failed travel")
+        end)
+    end
+end
+
+local function expect_cancelled_departure(w, change)
+    local depart = queue_station_trip(w, SOURCE, 102)
+    change(w)
+    depart() -- engine delivers a stale timer despite the change
+    eq(#w.moves, 0, "stale action did not move the actor")
+    eq(snapshot(w).compass_data.pending_arrival_effect, nil, "stale action did not arm arrival")
+end
+
+for _, case in ipairs({
+    { "the source goes offline", function(w) w.client[SOURCE] = nil end },
+    { "the actor changes level", function(w) w.map = sites[2][1] end },
+    { "the actor dies", function(w) w.dead = true end },
+    { "a save loads on the same map", function(w)
+        w.events.load_state(snapshot(w))
+        w.events.actor_on_first_update()
+    end },
+    { "the world unloads and becomes ready again", function(w)
+        w.events.actor_on_net_destroy()
+        w.events.actor_on_first_update()
+    end },
+}) do
+    test("queued station trip is cancelled if " .. case[1], function()
+        local w = station_trip_fixture(6, 4)
+        expect_cancelled_departure(w, case[2])
+        eq(saved_rounds(w, SOURCE), 6, "cancelled trip cost nothing")
+        eq(saved_rounds(w, 102), 4, "destination unchanged")
+    end)
+end
+
+test("a fresh prop at the queued source ID starts empty and cannot fund the old prop's trip", function()
+    local w = station_trip_fixture(6, 4)
+    expect_cancelled_departure(w, function()
+        add_extra_prop(w, true, SOURCE)
+        w.events.hf_on_furniture_spawn(SOURCE)
+        w.events.hf_on_furniture_place(SOURCE)
+        expect_power(w, SOURCE, 0)
+        w.fuel = 5 -- enough to depart; insufficient power must not be what cancels the old callback
+        eq(w.api.recharge_station(SOURCE), true, "charge replacement")
+    end)
+    eq(saved_rounds(w, SOURCE), 5, "old action did not debit new prop")
+    eq(saved_rounds(w, 102), 4, "old action did not debit receiver")
+end)
 
 -- The normal odds roll consumes random(); the pool picker may still draw indices.
 local function landing_rng(...)
@@ -823,7 +1142,7 @@ local storm_options = {
 }
 
 test("an emission starting after selector build overrides station odds at confirmation", function()
-    local w = recall_fixture(102, copy(storm_options), false)
+    local w = recall_fixture(102, copy(storm_options), false, { [SOURCE] = 2 })
     local row = assert(w.api.get_destination_options(SOURCE)[1])
     eq(row.failure_chance, 37, "both stations still calibrating")
     eq(row.success_chance, 63, "clear selector odds")
@@ -834,6 +1153,8 @@ test("an emission starting after selector build overrides station odds at confir
         eq(w.sounds[i], [[compass\teleport_fail]], "storm station sound")
         eq(w.news[i], STORM_NEWS, "storm station notice")
         if i == 1 then expect_settings(w, storm_options) end -- before arrival can resync options
+        -- Each trial (including the post-storm trip) needs a charged source without a refill notice in the trace.
+        w.api.COMPASS_STATE.stations[tostring(SOURCE)].charge_rounds = 2
     end)
     eq(has_news(w, "st_compass_news_signal_misalignment"), false, "not an ordinary station failure")
     w.event = false
@@ -875,7 +1196,7 @@ for _, case in ipairs({
 end
 
 test("neither device falls back to its reachable destination when a storm has no landing", function()
-    local w = recall_fixture(102, { [BREAK_KEY] = 0, ["compass_station/failure_chance"] = 0 }, "emission")
+    local w = recall_fixture(102, { [BREAK_KEY] = 0, ["compass_station/failure_chance"] = 0 }, "emission", { [SOURCE] = 2 })
     home_in_pripyat(w)
     w.api.db.actor.set_actor_position, w.weather.k01_darkscape = nil, nil
     allow_finite_search(w)
@@ -890,6 +1211,7 @@ test("neither device falls back to its reachable destination when a storm has no
     eq(#w.news, 2, "one notice per aborted activation")
     eq(w.news[2], no_landing, "handheld abort reason")
     expect_no_trip(w)
+    eq(saved_rounds(w, SOURCE), 2, "no station departure to pay for")
 end)
 
 for _, case in ipairs({
@@ -898,7 +1220,7 @@ for _, case in ipairs({
     { "aggregate throws", "throw", "throw" },
 }) do
     test("ordinary station and handheld odds: " .. case[1], function()
-        local w = recall_fixture(102, copy(storm_options), case[2])
+        local w = recall_fixture(102, copy(storm_options), case[2], { [SOURCE] = 2 })
         local row = assert(w.api.get_destination_options(SOURCE)[1])
         local risk = case[2] == "psy-storm" and 100 or 37
         eq(row.failure_chance, risk, "current selector failure percent")
@@ -1071,19 +1393,21 @@ test("duplicate HF place shares a refund; fresh HF spawn at the recycled ID gets
 end)
 
 test("kit Place at six, normal pickup, and reservation by a server-only sixth placement", function()
-    local w = limited_fixture(6)
+    local w = limited_fixture(6, 6, { [SOURCE] = 5 })
     w.api.station_bound(SOURCE)
     eq(#w.api.get_destination_options(SOURCE), 5, "destinations at limit")
-    local place, kit = kit_place_action(w), client(200, KIT)
-    place(kit)
+    local place = kit_place_action(w)
+    place(client(199, KIT))
     eq(w.previews, 0, "HF previews at the limit")
     eq(w.creates, 0, "item creations from blocked Place")
     eq(#w.releases, 0, "releases from blocked Place")
 
+    expect_power(w, SOURCE, 5)
     assert(w.api.station_picked_up(SOURCE) ~= false, "normal HF pickup was vetoed")
     w.events.hf_on_before_furniture_release(SOURCE)
     expect_saved(w, "102,103,104,105,106")
     w.server[SOURCE], w.client[SOURCE] = nil, nil -- normal pickup is finished by HF
+    local kit = client(200, KIT) -- the kit returned by HF
     place(kit)
     eq(w.previews, 1, "HF previews with one slot free")
     eq(w.preview_kit, kit, "kit delegated to HF")
@@ -1096,6 +1420,7 @@ test("kit Place at six, normal pickup, and reservation by a server-only sixth pl
     eq(w.previews, 1, "HF previews while the sixth prop is still server-only")
     bind_extra_if_present(w)
     expect_saved(w, "102,103,104,105,106,107")
+    expect_power(w, EXTRA, 0) -- the redeployed kit did not carry the old prop's five rounds
     eq(#w.api.get_destination_options(EXTRA), 5, "destinations from replacement station")
     eq(w.creates, 0, "limit refunds during normal pickup/placement")
     eq(#w.releases, 0, "limit releases during normal pickup/placement")
@@ -1150,7 +1475,7 @@ test("legacy save without MCM allows stations seven through ten and refunds the 
 end)
 
 test("live limit changes gate new placements without disrupting home or travel", function()
-    local w, five = limited_fixture(10, 5), "101,102,103,104,105"
+    local w, five = limited_fixture(10, 5, { [SOURCE] = 2 }), "101,102,103,104,105"
     local place, kit = kit_place_action(w), client(200, KIT)
     place(kit)
     eq(w.previews, 1, "preview before lowering")

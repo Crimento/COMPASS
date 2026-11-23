@@ -18,6 +18,8 @@ local ARRIVAL_EFFECT_ID = 2007
 local TELEPORT_TRAVEL_DELAY = 0.35
 local LOG_DIAGNOSTICS = false
 local TELEPORT_COOLDOWN = 2
+local CHARGE_CAPACITY = 8 -- One full Gauss battery, measured in shots rather than boxes.
+local DEPARTURE_COST = 2
 
 local DEFAULT_MAX_STATIONS = 10
 local DEFAULT_FAILURE_CHANCE = 10
@@ -371,6 +373,14 @@ local FAILURE_DESTINATIONS = {
 local logger = nil
 local actor_ready = false
 local rejection_in_flight = {}
+local fuel_busy = false -- Inventory release and engine movement can invoke script callbacks.
+local pending_departure -- A delayed station move belongs to one click in one actor visit.
+
+local function normalize_charge(value)
+    local rounds = tonumber(value)
+    if not rounds or not (rounds >= 0 and rounds < math.huge) then return 0 end
+    return math.min(CHARGE_CAPACITY, math.floor(rounds))
+end
 
 local function normalize_station_limit(value)
     local n = tonumber(value)
@@ -983,7 +993,7 @@ local function refresh_station_labels(station)
 end
 
 local function should_update_arrival(reason)
-    return reason == "hf-place" or reason == "interaction" or reason == "teleport-source"
+    return reason == "hf-place" or reason == "interaction"
 end
 
 local function station_to_endpoint(station)
@@ -1041,7 +1051,7 @@ local function register_station(obj_id, reason)
         return nil
     end
 
-    local existing = state.stations[key]
+    local station = state.stations[key]
     local obj = object_by_id_safe(obj_id)
     local section = object_section(obj) or server_object_section(obj_id)
 
@@ -1051,7 +1061,7 @@ local function register_station(obj_id, reason)
 
     -- HF reports a confirmed server prop before it necessarily has a client.
     -- Reserve its network slot now; the binder refreshes its physical position.
-    if not obj and not existing and not (reason == "hf-place" and section == STATION_SECTION) then
+    if not obj and not station and not (reason == "hf-place" and section == STATION_SECTION) then
         return nil
     end
 
@@ -1065,11 +1075,13 @@ local function register_station(obj_id, reason)
     end)
 
     local station_pos = vector_to_pos(obj_pos) or vector_to_pos(actor_pos)
-    existing = existing or {}
+    -- Keep the record's identity on rebind. A new deployment at a recycled ID gets
+    -- a fresh record, so it cannot fund the previous deployment's pending trip.
+    station = station or {}
 
-    local arrival_pos = existing.pos or station_pos
-    local arrival_lvid = existing.lvid
-    local arrival_gvid = existing.gvid
+    local arrival_pos = station.pos or station_pos
+    local arrival_lvid = station.lvid
+    local arrival_gvid = station.gvid
 
     if should_update_arrival(reason) and actor_pos then
         arrival_pos = vector_to_pos(actor_pos) or arrival_pos
@@ -1077,25 +1089,21 @@ local function register_station(obj_id, reason)
         arrival_gvid = read_actor_gvid() or arrival_gvid
     end
 
-    local station_lvid = read_lvid(obj) or existing.station_lvid
-    local station_gvid = read_gvid(obj) or existing.station_gvid
-    local level_id = read_level_id(obj_id) or existing.level_id
-    local placed_at = tonumber(existing.placed_at or existing.calibration_started_at) or game_seconds()
-
-    local station = {
-        id = tonumber(obj_id) or obj_id,
-        level = level_name or existing.level,
-        level_id = level_id,
-        pos = arrival_pos or station_pos,
-        lvid = arrival_lvid or station_lvid,
-        gvid = arrival_gvid or station_gvid,
-        station_pos = station_pos or existing.station_pos,
-        station_lvid = station_lvid,
-        station_gvid = station_gvid,
-        placed_at = placed_at,
-        calibration_started_at = placed_at,
-        updated_at = time_global and time_global() or 0,
-    }
+    local station_lvid = read_lvid(obj) or station.station_lvid
+    local station_gvid = read_gvid(obj) or station.station_gvid
+    local level_id = read_level_id(obj_id) or station.level_id
+    local placed_at = tonumber(station.placed_at or station.calibration_started_at) or game_seconds()
+    station.id = tonumber(obj_id) or obj_id
+    station.level = level_name or station.level
+    station.level_id = level_id
+    station.pos = arrival_pos or station_pos
+    station.lvid = arrival_lvid or station_lvid
+    station.gvid = arrival_gvid or station_gvid
+    station.station_pos = station_pos or station.station_pos
+    station.station_lvid, station.station_gvid = station_lvid, station_gvid
+    station.placed_at, station.calibration_started_at = placed_at, placed_at
+    station.updated_at = time_global and time_global() or 0
+    station.charge_rounds = normalize_charge(station.charge_rounds)
 
     refresh_station_labels(station)
 
@@ -1632,8 +1640,7 @@ end
 local function schedule_teleport_action(reason, action)
     if not CreateTimeEvent or TELEPORT_TRAVEL_DELAY <= 0 then
         log_info("teleport action executing immediately: reason=%s", tostring(reason))
-        action()
-        return true
+        return action()
     end
 
     local event_id = string.format(
@@ -1646,10 +1653,9 @@ local function schedule_teleport_action(reason, action)
         return true
     end)
 
-    if not ok then
+    if not ok or err == false then
         log_info("teleport action schedule failed: reason=%s error=%s", tostring(reason), tostring(err))
-        action()
-        return true
+        return action()
     end
 
     log_info(
@@ -1714,7 +1720,7 @@ local function start_teleport(endpoint, from_level, reason, sound_source_id, fai
     end)
 end
 
-local function teleport_to(endpoint, reason, sound_source_id, failure_news)
+local function teleport_to(endpoint, reason, sound_source_id, failure_news, dispatch)
     local now = os.clock()
     if on_teleport_cooldown(now) then
         log_info(
@@ -1741,7 +1747,7 @@ local function teleport_to(endpoint, reason, sound_source_id, failure_news)
         return false
     end
 
-    return start_teleport(endpoint, from_level, reason, sound_source_id, failure_news, schedule_teleport_action)
+    return start_teleport(endpoint, from_level, reason, sound_source_id, failure_news, dispatch)
 end
 
 local function sorted_station_options(source_id)
@@ -1803,6 +1809,79 @@ local function is_registered_station(key)
         return false
     end
     return true
+end
+
+function get_station_power(obj_id)
+    local key = station_key(obj_id)
+    if is_registered_station(key) then
+        return { rounds = state.stations[key].charge_rounds, capacity = CHARGE_CAPACITY, trip_cost = DEPARTURE_COST }
+    end
+end
+
+local function local_source(obj_id)
+    local key = station_key(obj_id)
+    if not (actor_ready and db and db.actor and db.actor:alive() and is_registered_station(key)) then return end
+    local station = state.stations[key]
+    if station.level and station.level == current_level_name() and is_compass_station_id(station.id) then return station end
+end
+
+function recharge_station(obj_id)
+    local source = local_source(obj_id)
+    if not source or fuel_busy or source.charge_rounds >= CHARGE_CAPACITY then return false end
+    fuel_busy = true
+    local ok, taken = pcall(function()
+        return compass_station_fuel.take_rounds(db.actor, CHARGE_CAPACITY - source.charge_rounds)
+    end)
+    fuel_busy = false
+    if not ok then
+        write_log("Could not load Gauss rounds: %s", tostring(taken))
+        return false
+    end
+    if taken == 0 then
+        send_news("st_compass_news_no_gauss")
+        return false
+    end
+    source.charge_rounds = source.charge_rounds + taken
+    return true
+end
+
+local function powered_source(obj_id)
+    if fuel_busy then return end
+    local station = local_source(obj_id)
+    if not station then
+        send_news("st_compass_source_unavailable")
+    elseif station.charge_rounds < DEPARTURE_COST then
+        send_news("st_compass_news_low_charge")
+    else
+        return station
+    end
+end
+
+-- Receivers and handheld recalls never enter this path. Commit just before the
+-- mover: ChangeLevel may synchronously save the source before it returns.
+local function station_dispatch(source, target)
+    return function(reason, move)
+        local function depart()
+            if pending_departure ~= depart then return false end
+            pending_departure = nil
+            if powered_source(source.id) ~= source then return false end
+            local key = station_key(target.id)
+            if not is_registered_station(key) or state.stations[key] ~= target then
+                send_news("st_compass_news_destination_unavailable")
+                return false
+            end
+            fuel_busy = true
+            source.charge_rounds = source.charge_rounds - DEPARTURE_COST
+            local ok, moved = pcall(move)
+            fuel_busy = false
+            if ok and moved then return true end
+            source.charge_rounds = source.charge_rounds + DEPARTURE_COST
+            if not ok then write_log("Station departure interrupted: %s", tostring(moved)) end
+            return false
+        end
+        pending_departure = depart
+        return schedule_teleport_action(reason, depart)
+    end
 end
 
 function set_home_station(obj_id)
@@ -1958,21 +2037,19 @@ end
 function teleport_to_station(source_id, dest_id)
     prune_missing_stations("teleport")
 
-    local source = state.stations[station_key(source_id)]
-    if not source then
-        source = register_station(source_id, "teleport-source")
-    end
+    local source = powered_source(source_id)
+    if not source then return false end
 
     local target = state.stations[station_key(dest_id)]
-    if not target then
-        log_info("station teleport blocked: missing destination id=%s", tostring(dest_id))
+    if not target or target == source then
+        log_info("station teleport blocked: invalid destination id=%s", tostring(dest_id))
         send_news("st_compass_news_destination_unavailable")
-        return
+        return false
     end
 
     local endpoint = station_to_endpoint(target)
-    local source_label = source and source.label or tostring(source_id)
-    local target_label = target and target.label or tostring(dest_id)
+    local source_label = source.label or tostring(source_id)
+    local target_label = target.label or tostring(dest_id)
     local reason = string.format("station %s -> %s", tostring(source_id), tostring(dest_id))
     -- An event can start or end while the selector is open. Its displayed odds are not a travel decision.
     local storm = storm_active()
@@ -1986,7 +2063,7 @@ function teleport_to_station(source_id, dest_id)
         local failure
         if storm then
             failure = storm_landing(current_level_name())
-            if not failure then return end
+            if not failure then return false end
         else
             failure = random_failure_destination()
         end
@@ -1997,10 +2074,8 @@ function teleport_to_station(source_id, dest_id)
         end
     end
 
-    local started = teleport_to(endpoint, reason, source_id, failure_news)
-    if not started then
-        return
-    end
+    local started = teleport_to(endpoint, reason, source.id, failure_news, station_dispatch(source, target))
+    if not started then return false end
 
     if failure_news then
         log_activation(
@@ -2026,6 +2101,7 @@ function teleport_to_station(source_id, dest_id)
             tostring(target_ready)
         )
     end
+    return true
 end
 
 function compass_on_actor_first_update()
@@ -2175,7 +2251,11 @@ end
 
 function load_state(data)
     local loaded = data and data.compass_data
+    pending_departure = nil
     state.stations = (loaded and loaded.stations) or {}
+    for _, station in pairs(state.stations) do -- pre-power saves start empty
+        if type(station) == "table" then station.charge_rounds = normalize_charge(station.charge_rounds) end
+    end
     -- Check the saved registry, not ALife: remote objects may still be restoring.
     local home_key = station_key(loaded and loaded.home_station_key)
     state.home_station_key = state.stations[home_key] and home_key or nil
@@ -2206,7 +2286,7 @@ function on_game_start()
     log_info("registering station callbacks")
 
     RegisterScriptCallback("actor_on_first_update", compass_on_actor_first_update)
-    RegisterScriptCallback("actor_on_net_destroy", function() actor_ready = false end)
+    RegisterScriptCallback("actor_on_net_destroy", function() actor_ready, pending_departure = false, nil end)
     RegisterScriptCallback("on_option_change", compass_on_option_change)
     RegisterScriptCallback("save_state", save_state)
     RegisterScriptCallback("load_state", load_state)
