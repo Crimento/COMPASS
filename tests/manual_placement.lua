@@ -14,7 +14,7 @@ function Vec:set(x, y, z)
     return self
 end
 
-local function boot(map)
+local function boot(map, native_pickup)
     local w = { map = map, cb = {}, db = { actor = {} }, server = {}, result = { id = 1 },
         calls = {}, notes = {}, messages = {}, schedules = 0 }
     local sim = { object = function(_, id) return w.server[id] end }
@@ -42,6 +42,8 @@ local function boot(map)
         ui_pda_encyclopedia_tab = { is_unlocked_note = function(id) return w.notes[id] == true end },
         actor_menu = { set_msg = function(...) w.messages[#w.messages + 1] = {...} end },
     }, { __index = _G })
+    -- callbacks_gameobject defines this bridge on builds with NPC pre-take support.
+    if native_pickup then env.CAI_Stalker__OnBeforeOwnershipTake = function() end end
     env._G = env
     setfenv(assert(loadfile("gamedata/scripts/compass_manuals.script")), env)()
     env.on_game_start()
@@ -79,6 +81,25 @@ local function saved(w, station, recall)
     assert((p[I] or false) == station and (p[II] or false) == recall,
         ("unexpected saved placements: I=%s II=%s"):format(tostring(p[I]), tostring(p[II])))
     return data
+end
+
+do
+    local w = boot(CONTROL, true)
+    local function npc_can_take(section, owner, previous)
+        local item = { section = function() return section end, parent = function() return owner end }
+        local flags = { ret_value = previous ~= false }
+        w.cb.npc_on_item_before_pickup({}, item, flags)
+        return flags.ret_value
+    end
+    for _, section in ipairs({ I, II }) do
+        assert(not npc_can_take(section), "NPC took loose " .. section)
+        assert(npc_can_take(section, {}), "interfered with an already owned book")
+    end
+    assert(npc_can_take("recipe_basic_4"), "blocked ordinary loot")
+    assert(not npc_can_take("recipe_basic_4", nil, false), "overrode another mod's veto")
+    assert(not w.cb.actor_on_item_before_pickup, "installed a player pickup veto")
+    assert(not boot(CONTROL).cb.npc_on_item_before_pickup, "registered an unavailable native callback")
+    saved(w, false, false) -- denying a pickup isn't a spawn or a reason to respawn
 end
 
 -- Discover II first on a legacy save that already learned both notes from debug copies.

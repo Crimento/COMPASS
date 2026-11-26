@@ -53,6 +53,13 @@ local function placement_flags(saved)
     return flags
 end
 
+local function on_npc_before_pickup(_, item, flags)
+    local section = item and item:section()
+    if (section == STATION or section == RECALL) and not item:parent() then
+        flags.ret_value = false
+    end
+end
+
 local function on_interaction(kind, _, section)
     -- The native recipe reader sends this only for an unknown note; it then opens UIRecipe.
     if kind == "notes" and section == STATION then pending_hint = true end
@@ -67,6 +74,10 @@ local function on_gui_hide(name, path)
 end
 
 function on_game_start()
+    -- The scavenger uses its loot table; newer engines also allow a direct NPC ground take.
+    if type(rawget(_G, "CAI_Stalker__OnBeforeOwnershipTake")) == "function" then
+        RegisterScriptCallback("npc_on_item_before_pickup", on_npc_before_pickup)
+    end
     RegisterScriptCallback("save_state", function(data)
         data.compass_manuals_placed = placement_flags(placed)
     end)

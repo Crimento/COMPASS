@@ -66,7 +66,9 @@ By default the handheld uses the stock Compass icon. If you use **MartinLore's S
 
 Both volumes use Strelok's Worn Notebook model and its 2×1 inventory icon; the title tells them apart.
 
-Each volume has one hand-placed world copy per save. It appears when you visit its map, including on existing saves; picking it up or reading it does not cause a replacement to spawn. The books are not added to traders or random loot. Debug copies (**F7 → Item Spawner → Items (Note)**) are separate from these placements.
+Each volume has one hand-placed world copy per save. It appears when you visit its map, including on existing saves. NPCs ignore loose field manuals; you can pick them up and read them normally. The books are not added to traders or random loot.
+
+Picking up or reading a volume does not spawn a replacement. If an NPC already took one on an older save, check the NPC's inventory or body. Debug copies (**F7 → Item Spawner → Items (Note)**) are separate from these placements.
 
 Choose **Read** to add a volume to your PDA Notes. The first copy is consumed; reading another copy of a known volume leaves it in your inventory. On first reading Volume I, close the recipe viewer to see the short message from its binding. The full Monolithian note is in the Volume I PDA entry, including on saves that already learned it. As with other GAMMA manuals, let the game run for about eight seconds immediately after loading before reading so PDA interactions are active.
 

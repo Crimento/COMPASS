@@ -49,6 +49,11 @@ def translations(lang, filename):
     return strings
 
 
+# GAMMA's ground gatherer shares the corpse loot table. Extend that table's ignore list;
+# don't replace it or make all recipe books unlootable.
+ignored = section("ai_tweaks/mod_xr_corpse_detection_compass.ltx", "![ignore_sections]")
+assert ignored == dict.fromkeys(BOOKS, ""), f"unexpected NPC loot exclusions: {ignored}"
+
 notes = section("plugins/mod_encyclopedia_compass_manuals.ltx", "![encyclopedia__notes]")
 reads = section("plugins/mod_encyclopedia_interactivity_compass_manuals.ltx", "![encyclopedia_interactivity__notes]")
 needed = {"st_compass_manual_station_hint"}
