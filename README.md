@@ -29,15 +29,19 @@ It has not been tested with vanilla Anomaly, but should work with the required d
 
 ## Usage
 
-Read *COMPASS Field Manual I: Relay Stations* to unlock the station in the workbench's **Furniture** category. It requires **Expert Tools** (`itm_expertkit`). The base cost per station is **10 Metallic Scrap, 5 Aluminized Fiberglass, 5 Textolite, and 20 Capacitors**.
+Read *COMPASS Field Manual I: Relay Stations* to unlock the station in the workbench's **Furniture** category. It requires **Expert Tools** (`itm_expertkit`). The base cost per station is **10 Metallic Scrap, 2 Surge Suppressors, 5 Textolite, and 20 Capacitors**. You can craft the Surge Suppressor belt attachments or buy them from scientist traders.
 
 You can deploy **10 stations by default** across all maps. To change the limit, set **Maximum deployed stations** in the C.O.M.P.A.S.S MCM menu (1–50, including your home station). Lowering the limit leaves existing stations usable. If you're at or above the limit, choosing **Place** leaves the kit in your inventory.
 
-To power a station, carry **Batteries (Gauss)** and choose **Load Gauss batteries** in its menu. A full eight-shot battery gives **100% charge: four outgoing trips at 25% (two shots) each**. Partial boxes work, including odd rounds; the station takes only what fits and uses damaged and old Gauss rounds before regular ones. New stations and those in pre-battery saves start empty. Each deployed station keeps its charge across saves; **packing it up drains the remaining charge**.
+To power a station, carry a **Military Battery Unit** (`batteries_exo`, the battery used by powered exoskeletons) and choose **Load military battery**. A full unit gives **100% charge: four outgoing trips at 25% each**. Partly used batteries contribute their remaining charge. The station takes only what fits, leaving any excess in the battery; fully drained batteries are consumed.
+
+If your game does **not define** the military battery, the menu offers **Load Gauss batteries** instead. In that mode each loose Gauss shot adds 12.5%, and a full eight-shot box still powers four trips. Running out of military batteries does not switch modes or spend your Gauss ammo. Existing stations keep their stored charge when you update. New stations start empty, and **packing up a station drains the remaining charge**.
 
 Only the **departure** station pays, including when a trip is rerouted. An empty station can still receive travelers, serve as Home, and receive a Guiding Compass recall. With ten stations deployed, you can choose from nine destinations. Four rows are visible at a time; scroll to see the rest.
 
 Choose **Set this station as home** to mark the station you're using, even if it's your only one. Only one station can be home at a time. From another station, your home appears first in the list with a green `[Home]` tag beside its region; other destinations stay in alphabetical order. Marking a station as home does not change station-to-station travel.
+
+Calibration uses in-game time from placement, including hours spent asleep or on another map. With the default four hours, a station placed at 18:00 is ready at 22:00 even if you leave the level. On older saves, each station keeps its last recorded calibration progress if available; without a reliable record, it counts as calibrated when you upgrade. No need to pick it up or redeploy it.
 
 Station calibration time and failure chance are configurable in MCM. **During an active emission or psy-storm, station travel always reroutes** to a random reachable point from the failure list, regardless of calibration or MCM odds. The selector shows 0% success if opened during the event; the station checks again when you choose a destination. Normal odds return when the event ends.
 
@@ -95,7 +99,7 @@ The workshop checks each volume's existing PDA note. If you already read a volum
 - [x] Have the handheld target the designated home station; reject activation in underground labs or when there is no home.
 - [x] Add the handheld artefact gesture for an in-game grip and timing test.
 - [x] Trigger personal recall at the raised-hand crest of the activation clip (49%).
-- [x] Power each station with Gauss batteries: eight shots stored, two per outgoing trip, none to receive.
+- [x] Power stations with military exoskeleton batteries (Gauss fallback if unavailable): four outgoing trips per full charge, none spent to receive.
 - [x] During active emissions and psy-storms, reroute both devices to a random eligible landing point and preserve the Guiding Compass.
 - [ ] Balance crafting and travel costs, then playtest the full progression on top of the per-step checks.
 

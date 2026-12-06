@@ -6,6 +6,7 @@ local COLOR_CALIBRATED = GetARGB(255, 90, 220, 120)
 local COLOR_CALIBRATING = GetARGB(255, 255, 170, 70)
 local COLOR_RISK = GetARGB(255, 255, 90, 90)
 local HOME_TAG_COLOR = "%c[255,90,220,120]"
+local RECHARGE_LABELS = { military = "st_compass_load_military", gauss = "st_compass_load_gauss" }
 
 GUI = nil
 
@@ -107,11 +108,14 @@ local function chance_color(dest)
 end
 
 local function can_depart(power)
-    return power ~= nil and power.rounds >= power.trip_cost
+    return power ~= nil and power.charge >= power.trip_cost
 end
 
-local function can_recharge(power)
-    return power ~= nil and power.rounds < power.capacity
+local function loadable_fuel(power)
+    if power and RECHARGE_LABELS[power.fuel] and power.min_refill
+        and power.capacity - power.charge >= power.min_refill then
+        return power.fuel
+    end
 end
 
 function UICompassStation:AddDestination(index, dest, departure_enabled)
@@ -169,8 +173,8 @@ end
 function UICompassStation:Recharge()
     if not self:IsShown() then return end
     local source_id = self.source_id
-    -- A queued click must be both enabled in this view and valid at the source.
-    if self.recharge_enabled and can_recharge(compass_station.get_station_power(source_id)) then
+    -- A queued click may only spend the fuel offered when the button was enabled.
+    if self.recharge_fuel and self.recharge_fuel == loadable_fuel(compass_station.get_station_power(source_id)) then
         compass_station.recharge_station(source_id)
     end
     self:Initialize(source_id)
@@ -197,16 +201,17 @@ function UICompassStation:Initialize(source_id)
     local status_key = has_destinations and "st_compass_select_destination" or "st_compass_no_destinations"
     local power_text = ""
     if power then
-        power_text = string.format(gc("st_compass_source_power"), 100 * power.rounds / power.capacity,
-            math.floor(power.rounds / power.trip_cost))
+        power_text = string.format(gc("st_compass_source_power"), 100 * power.charge / power.capacity,
+            math.floor(power.charge / power.trip_cost))
         if has_destinations and not departure_enabled then status_key = "st_compass_news_low_charge" end
     else
         status_key = "st_compass_source_unavailable"
     end
 
     self:RefreshHomeButton()
-    self.recharge_enabled = can_recharge(power)
-    self.btn_recharge:Enable(self.recharge_enabled)
+    self.recharge_fuel = loadable_fuel(power)
+    self.btn_recharge:TextControl():SetText(gc(power and RECHARGE_LABELS[power.fuel] or "st_compass_recharge_unavailable"))
+    self.btn_recharge:Enable(self.recharge_fuel ~= nil)
     set_text(self.title, gc("st_compass_station"))
     set_text(self.status, gc(status_key))
     set_text(self.source_power, power_text)

@@ -68,7 +68,7 @@ for book in BOOKS:
 
 # Each gate uses the book section mapped above to its own saved PDA note.
 check_recipe("compass_station", 8, BOOKS[0], {
-    "prt_i_scrap": "10", "prt_o_retardant_12": "5", "prt_i_textolite": "5", "prt_i_capacitors": "20",
+    "prt_i_scrap": "10", "af_surge": "2", "prt_i_textolite": "5", "prt_i_capacitors": "20",
 })
 check_recipe("guiding_compass", 1, BOOKS[1], {"af_compass": "1", "detector_radio": "1", "itm_compass_station": "1"})
 

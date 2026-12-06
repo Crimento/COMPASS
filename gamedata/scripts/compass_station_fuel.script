@@ -1,11 +1,31 @@
--- Only loose, rifle-compatible Gauss ammo. Lower grades are spent first.
-local grade = { ammo_gauss_verybad = 1, ammo_gauss_bad = 2, ammo_gauss = 3 }
+CAPACITY = 10000 -- One unit is 0.01% of a full battery.
+GAUSS_ROUND = CAPACITY / 8
 
-local function collect(actor)
+local CELL = "batteries_exo"
+local sections = {
+    military = { CELL },
+    gauss = { "ammo_gauss_verybad", "ammo_gauss_bad", "ammo_gauss" }, -- spend lower grades first
+}
+
+local function has_cell_section()
+    local ini = ini_sys or (system_ini and system_ini())
+    if ini then return ini:section_exist(CELL) end
+end
+
+function fuel_kind()
+    local ok, exists = pcall(has_cell_section)
+    if ok and exists == true then return "military" end
+    if ok and exists == false then return "gauss" end
+    return nil
+end
+
+local function collect(actor, eligible)
     local owner_id = actor:id()
-    local groups, seen = { {}, {}, {} }, {}
+    if type(owner_id) ~= "number" or (db and (not db.actor or db.actor:id() ~= owner_id)) then return end
+    local groups, seen = {}, {}
+    for _, sec in ipairs(eligible) do groups[sec] = {} end
     actor:iterate_inventory(function(_, item)
-        local group = item and groups[grade[item:section()]]
+        local group = item and groups[item:section()]
         if not group then return end
         local id = item:id()
         if type(id) == "number" and not seen[id] then
@@ -16,49 +36,69 @@ local function collect(actor)
     return owner_id, groups
 end
 
-local function read_box(id, expected_grade, owner_id)
-    local box = level.object_by_id(id)
-    if not box or box:id() ~= id or grade[box:section()] ~= expected_grade then return end
-    local owner = box:parent()
+-- Raw balance in station units for a cell, or whole shots for an ammo box.
+local function read_balance(id, sec, owner_id)
+    local item = level.object_by_id(id)
+    if not item or item:id() ~= id or item:section() ~= sec then return end
+    local owner = item:parent()
     if not owner or owner:id() ~= owner_id then return end
-    local count = box:ammo_get_count()
-    if type(count) == "number" and count >= 0 and count % 1 == 0 then return box, count end
+    if sec == CELL then
+        local c = item:condition()
+        if type(c) == "number" and c >= 0 and c <= 1 then return item, c * CAPACITY end
+    else
+        local n = item:ammo_get_count()
+        if type(n) == "number" and n >= 0 and n % 1 == 0 then return item, n end
+    end
 end
 
-local function debit_box(id, expected_grade, owner_id, limit)
-    local ok, box, before = pcall(read_box, id, expected_grade, owner_id)
-    if not ok or not box or before == 0 then return 0 end
+local function write_balance(item, sec, remaining)
+    if sec == CELL then item:set_condition(remaining / CAPACITY)
+    else item:ammo_set_count(remaining) end
+end
+
+local function debit(id, sec, owner_id, limit)
+    local ok, item, raw = pcall(read_balance, id, sec, owner_id)
+    if not ok or not item then return 0 end
+    local before = math.floor(raw + 0.5)
+    if before == 0 then return 0 end
 
     local remaining = math.max(0, before - limit)
-    -- The setter has no success receipt; even a wrapper that throws may have written.
-    pcall(function() box:ammo_set_count(remaining) end)
-    local verified, live, after = pcall(read_box, id, expected_grade, owner_id)
-    if not verified or not live or after < remaining or after > before then
-        return nil -- Unknown debit: don't spend the same budget on another box.
+    -- Neither setter gives a receipt; even a wrapper that throws may have written.
+    pcall(write_balance, item, sec, remaining)
+    local verified, live, after = pcall(read_balance, id, sec, owner_id)
+    local tolerance = sec == CELL and 0.001 or 0 -- 1e-7 native condition, far below one station unit
+    if not verified or not live or after < remaining - tolerance or after > raw + tolerance then
+        return nil -- Unknown debit: don't spend the same budget on another item.
     end
+    if raw - after <= tolerance then return 0 end
     if after == 0 then
-        -- Release may be deferred or fail. The confirmed zero, not the release request,
-        -- spends the rounds and prevents a still-owned box from paying a second time.
-        pcall(alife_release_id, id, "COMPASS empty fuel box")
+        -- Only a verified native zero is expendable, not a positive sub-unit remainder.
+        -- Failed/deferred release cannot let this item pay twice.
+        pcall(alife_release_id, id, "COMPASS exhausted fuel")
     end
-    return before - after
+    return before - math.floor(after + 0.5)
 end
 
--- Returns only confirmed loose rounds removed. No inventory userdata or IDs outlive this call.
-function take_rounds(actor, limit)
-    if not actor or type(limit) ~= "number" or not (limit >= 1 and limit < math.huge) then return 0 end
-    limit = math.floor(limit)
-    local ok, owner_id, groups = pcall(collect, actor)
-    if not ok or type(owner_id) ~= "number" then return 0 end
+function take_charge(actor, space_units)
+    local kind = fuel_kind()
+    if not kind or not actor or type(space_units) ~= "number" or not (space_units >= 1 and space_units < math.huge) then
+        return 0, kind
+    end
+    local step = kind == "gauss" and GAUSS_ROUND or 1
+    local limit = math.floor(math.min(space_units, CAPACITY) / step)
+    if limit == 0 then return 0, kind end
+    local eligible = sections[kind]
+    local ok, owner_id, groups = pcall(collect, actor, eligible)
+    if not ok or not groups then return 0, kind end
 
     local taken = 0
-    for expected_grade, ids in ipairs(groups) do
-        for _, id in ipairs(ids) do
-            local n = debit_box(id, expected_grade, owner_id, limit - taken)
-            if n == nil then return taken end
+    for _, sec in ipairs(eligible) do
+        for _, id in ipairs(groups[sec]) do
+            local n = debit(id, sec, owner_id, limit - taken)
+            if n == nil then return taken * step, kind end
             taken = taken + n
-            if taken == limit then return taken end
+            if taken == limit then return taken * step, kind end
         end
     end
-    return taken
+    return taken * step, kind
 end

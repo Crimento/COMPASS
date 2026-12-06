@@ -18,14 +18,20 @@ local ARRIVAL_EFFECT_ID = 2007
 local TELEPORT_TRAVEL_DELAY = 0.35
 local LOG_DIAGNOSTICS = false
 local TELEPORT_COOLDOWN = 2
-local CHARGE_CAPACITY = 8 -- One full Gauss battery, measured in shots rather than boxes.
-local DEPARTURE_COST = 2
+local CHARGE_CAPACITY = compass_station_fuel.CAPACITY
+local GAUSS_ROUND = compass_station_fuel.GAUSS_ROUND
+local DEPARTURE_COST = CHARGE_CAPACITY / 4
+local REFILLS = {
+    military = { minimum = 1, missing = "st_compass_news_no_military" },
+    gauss = { minimum = GAUSS_ROUND, missing = "st_compass_news_no_gauss" },
+}
 
 local DEFAULT_MAX_STATIONS = 10
 local DEFAULT_FAILURE_CHANCE = 10
 local DEFAULT_GUIDING_BREAK_CHANCE = 2
 local GAME_HOUR_SECONDS = 3600
 local DEFAULT_CALIBRATION_HOURS = 4
+local MAX_CALIBRATION_HOURS = 168
 local DEFAULT_UNCALIBRATED_ONE_FAILURE_CHANCE = 25
 local DEFAULT_UNCALIBRATED_BOTH_FAILURE_CHANCE = 75
 local DEFAULT_CAPTURE_LOCATIONS = false
@@ -376,10 +382,14 @@ local rejection_in_flight = {}
 local fuel_busy = false -- Inventory release and engine movement can invoke script callbacks.
 local pending_departure -- A delayed station move belongs to one click in one actor visit.
 
-local function normalize_charge(value)
-    local rounds = tonumber(value)
-    if not rounds or not (rounds >= 0 and rounds < math.huge) then return 0 end
-    return math.min(CHARGE_CAPACITY, math.floor(rounds))
+local function normalize_charge(station)
+    -- Older saves stored whole Gauss shots (12.5% each). Never convert an already migrated balance.
+    local value, step = station.charge_units, 1
+    if value == nil then value, step = station.charge_rounds, GAUSS_ROUND end
+    local n = tonumber(value)
+    if not n or not (n >= 0 and n < math.huge) then n = 0 end
+    station.charge_units = math.min(CHARGE_CAPACITY, math.floor(n) * step)
+    station.charge_rounds = nil
 end
 
 local function normalize_station_limit(value)
@@ -743,19 +753,15 @@ local function station_count()
     return count
 end
 
-
-local function game_seconds()
-    if xtime and xtime.game_sec then
-        local value = optional_value(function()
-            return xtime.game_sec()
-        end)
-
-        if type(value) == "number" then
-            return value
-        end
-    end
-
-    return time_global and (time_global() / 1000) or os.clock()
+local function campaign_seconds()
+    -- The PDA uses the campaign epoch. Don't call get_start_time during load/bind
+    -- before the actor is ready, or substitute session uptime for a missing clock.
+    if not (actor_ready and db and db.actor and game and game.get_game_time and level and level.get_start_time) then return end
+    local now = optional_value(function()
+        if level.present and not level.present() then return end
+        return game.get_game_time():diffSec(level.get_start_time())
+    end)
+    if type(now) == "number" and now >= 0 and now < math.huge then return now end
 end
 
 local function calibration_duration_seconds()
@@ -779,31 +785,59 @@ local function format_game_duration(seconds)
     return string.format("%dm", minutes)
 end
 
+local function legacy_calibration_credit(station)
+    -- Old starts could be process uptime. Subtract only values recorded together
+    -- by that deployment, never an old start from the new campaign clock.
+    local old_start = station.calibration_started_at or station.placed_at
+    local hf = old_start and hf_obj_manager and optional_value(function() return hf_obj_manager.get_data(station.id) end)
+    if type(hf) == "table" and hf.compass_registered == true and type(old_start) == "number"
+        and hf.compass_calibration_started_at == old_start and type(hf.compass_calibration_ready_at) == "number" then
+        local duration = hf.compass_calibration_ready_at - old_start
+        local left = hf.compass_calibration_remaining
+        if type(left) == "number" and left >= 0 and left <= duration and duration <= MAX_CALIBRATION_HOURS * GAME_HOUR_SECONDS
+            and hf.compass_calibration_ready == (left == 0) then
+            return duration - left
+        end
+    end
+    -- No reliable placement date: credit the current interval rather than make the player repeat it.
+    return calibration_duration_seconds()
+end
+
+local function calibration_start(station, now)
+    local start = station.calibration_start_game_sec
+    if type(start) == "number" and math.abs(start) < math.huge then return start end
+    if not now then return end
+    -- false means a fresh placement awaiting its first safe timestamp; nil is an old save.
+    start = now - (start == nil and legacy_calibration_credit(station) or 0)
+    station.calibration_start_game_sec = start
+    station.placed_at, station.calibration_started_at = nil, nil
+    return start
+end
+
+local function anchor_deployments(now)
+    for _, station in pairs(state.stations) do
+        if type(station) == "table" and not calibration_start(station, now) then return false end
+    end
+    return true
+end
+
+-- Only installed if the world clock wasn't available yet. Don't wait for the
+-- player to revisit an offline station before starting its clock.
+local function retry_calibration_clock()
+    if not actor_ready or anchor_deployments(campaign_seconds()) then
+        UnregisterScriptCallback("actor_on_update", retry_calibration_clock)
+    end
+end
+
 local function station_calibration_info(station, now)
     local duration = calibration_duration_seconds()
-    local started_at = tonumber(station and (station.calibration_started_at or station.placed_at))
-
-    if duration <= 0 then
-        return {
-            ready = true,
-            started_at = started_at,
-            ready_at = started_at,
-            remaining = 0,
-        }
-    end
-
-    if not started_at then
-        started_at = game_seconds()
-    end
-
-    local ready_at = started_at + duration
-    local remaining = ready_at - (now or game_seconds())
-
+    local start = calibration_start(station, now)
+    local elapsed = now and start and math.max(0, now - start) or 0
     return {
-        ready = remaining <= 0,
-        started_at = started_at,
-        ready_at = ready_at,
-        remaining = math.max(0, remaining),
+        ready = elapsed >= duration,
+        started_at = start,
+        ready_at = start and start + duration,
+        remaining = math.max(0, duration - elapsed),
     }
 end
 
@@ -1010,13 +1044,12 @@ local function station_to_endpoint(station)
     }
 end
 
-local function update_station_hf_data(obj_id, station)
-    if not hf_obj_manager or not obj_id or not station then
+local function update_station_hf_data(obj_id, station, calibration)
+    if not hf_obj_manager or not obj_id then
         return
     end
 
     local pos = station.pos or {}
-    local calibration = station_calibration_info(station)
     local payload = {
         compass_registered = true,
         compass_label = station.label,
@@ -1032,8 +1065,8 @@ local function update_station_hf_data(obj_id, station)
         compass_level_id = station.level_id,
         compass_level_label = station.level_label,
         compass_smart_label = station.smart_label,
-        compass_placed_at = station.placed_at,
-        compass_calibration_started_at = station.calibration_started_at,
+        compass_placed_at = calibration.started_at,
+        compass_calibration_started_at = calibration.started_at,
         compass_calibration_ready_at = calibration.ready_at,
         compass_calibration_remaining = calibration.remaining,
         compass_calibration_ready = calibration.ready,
@@ -1077,7 +1110,7 @@ local function register_station(obj_id, reason)
     local station_pos = vector_to_pos(obj_pos) or vector_to_pos(actor_pos)
     -- Keep the record's identity on rebind. A new deployment at a recycled ID gets
     -- a fresh record, so it cannot fund the previous deployment's pending trip.
-    station = station or {}
+    station = station or { calibration_start_game_sec = false }
 
     local arrival_pos = station.pos or station_pos
     local arrival_lvid = station.lvid
@@ -1092,7 +1125,7 @@ local function register_station(obj_id, reason)
     local station_lvid = read_lvid(obj) or station.station_lvid
     local station_gvid = read_gvid(obj) or station.station_gvid
     local level_id = read_level_id(obj_id) or station.level_id
-    local placed_at = tonumber(station.placed_at or station.calibration_started_at) or game_seconds()
+
     station.id = tonumber(obj_id) or obj_id
     station.level = level_name or station.level
     station.level_id = level_id
@@ -1101,14 +1134,19 @@ local function register_station(obj_id, reason)
     station.gvid = arrival_gvid or station_gvid
     station.station_pos = station_pos or station.station_pos
     station.station_lvid, station.station_gvid = station_lvid, station_gvid
-    station.placed_at, station.calibration_started_at = placed_at, placed_at
+
     station.updated_at = time_global and time_global() or 0
-    station.charge_rounds = normalize_charge(station.charge_rounds)
+    normalize_charge(station)
 
     refresh_station_labels(station)
 
     state.stations[key] = station
-    update_station_hf_data(obj_id, station)
+    local now = campaign_seconds()
+    if now then
+        update_station_hf_data(obj_id, station, station_calibration_info(station, now))
+    elseif actor_ready and not station.calibration_start_game_sec then
+        RegisterScriptCallback("actor_on_update", retry_calibration_clock)
+    end
 
     log_info(
         "station registered: id=%s reason=%s label=%s level=%s station_pos=%s arrival_pos=%s lvid=%s gvid=%s total=%s",
@@ -1362,7 +1400,7 @@ local function sync_config()
     end
 
     failure = clamp_number(failure, DEFAULT_FAILURE_CHANCE, 0, 100)
-    calibration_hours = clamp_number(calibration_hours, DEFAULT_CALIBRATION_HOURS, 0, 168)
+    calibration_hours = clamp_number(calibration_hours, DEFAULT_CALIBRATION_HOURS, 0, MAX_CALIBRATION_HOURS)
     uncalibrated_one = clamp_number(uncalibrated_one, DEFAULT_UNCALIBRATED_ONE_FAILURE_CHANCE, 0, 100)
     uncalibrated_both = clamp_number(uncalibrated_both, DEFAULT_UNCALIBRATED_BOTH_FAILURE_CHANCE, 0, 100)
     state.config.failure_chance = failure
@@ -1404,23 +1442,21 @@ local function storm_active()
     return check and optional_value(check) == true
 end
 
-local function effective_failure_chance(source, target, storm)
+local function effective_failure_chance(source_ready, target_ready, storm)
     local base = tonumber(state.config.failure_chance) or DEFAULT_FAILURE_CHANCE
     local one_uncalibrated = tonumber(state.config.uncalibrated_one_failure_chance) or DEFAULT_UNCALIBRATED_ONE_FAILURE_CHANCE
     local both_uncalibrated = tonumber(state.config.uncalibrated_both_failure_chance) or DEFAULT_UNCALIBRATED_BOTH_FAILURE_CHANCE
-    local source_ready = source == nil or station_calibration_info(source).ready
-    local target_ready = target == nil or station_calibration_info(target).ready
 
-    if storm then return 100, source_ready, target_ready end
+    if storm then return 100 end
     if not source_ready and not target_ready then
-        return math.max(base, both_uncalibrated), source_ready, target_ready
+        return math.max(base, both_uncalibrated)
     end
 
     if not source_ready or not target_ready then
-        return math.max(base, one_uncalibrated), source_ready, target_ready
+        return math.max(base, one_uncalibrated)
     end
 
-    return base, source_ready, target_ready
+    return base
 end
 
 local function success_chance_from_failure(failure_chance)
@@ -1756,7 +1792,8 @@ local function sorted_station_options(source_id)
     local source_key = station_key(source_id)
     local source_station = state.stations[source_key]
     local storm = storm_active()
-    local now = game_seconds()
+    local now = campaign_seconds()
+    local source_ready = not source_station or station_calibration_info(source_station, now).ready
     local out = {}
 
     for key, station in pairs(state.stations) do
@@ -1765,7 +1802,7 @@ local function sorted_station_options(source_id)
             local valid, err = validate_endpoint(station_to_endpoint(station))
             if valid then
                 local calibration = station_calibration_info(station, now)
-                local failure_chance, source_ready, target_ready = effective_failure_chance(source_station, station, storm)
+                local failure_chance = effective_failure_chance(source_ready, calibration.ready, storm)
                 local success_chance = success_chance_from_failure(failure_chance)
                 out[#out + 1] = {
                     id = station.id,
@@ -1781,7 +1818,7 @@ local function sorted_station_options(source_id)
                     failure_chance = failure_chance,
                     success_chance = success_chance,
                     source_calibration_ready = source_ready,
-                    target_calibration_ready = target_ready,
+                    target_calibration_ready = calibration.ready,
                 }
             else
                 log_info("station hidden from selector: id=%s reason=%s", tostring(station.id), tostring(err))
@@ -1814,7 +1851,10 @@ end
 function get_station_power(obj_id)
     local key = station_key(obj_id)
     if is_registered_station(key) then
-        return { rounds = state.stations[key].charge_rounds, capacity = CHARGE_CAPACITY, trip_cost = DEPARTURE_COST }
+        local kind = compass_station_fuel.fuel_kind()
+        local refill = REFILLS[kind]
+        return { charge = state.stations[key].charge_units, capacity = CHARGE_CAPACITY, trip_cost = DEPARTURE_COST,
+            fuel = kind, min_refill = refill and refill.minimum }
     end
 end
 
@@ -1827,21 +1867,22 @@ end
 
 function recharge_station(obj_id)
     local source = local_source(obj_id)
-    if not source or fuel_busy or source.charge_rounds >= CHARGE_CAPACITY then return false end
+    if not source or fuel_busy or source.charge_units >= CHARGE_CAPACITY then return false end
+    local space = CHARGE_CAPACITY - source.charge_units
     fuel_busy = true
-    local ok, taken = pcall(function()
-        return compass_station_fuel.take_rounds(db.actor, CHARGE_CAPACITY - source.charge_rounds)
-    end)
+    local ok, taken, kind = pcall(compass_station_fuel.take_charge, db.actor, space)
     fuel_busy = false
     if not ok then
-        write_log("Could not load Gauss rounds: %s", tostring(taken))
+        write_log("Could not recharge station: %s", tostring(taken))
         return false
     end
     if taken == 0 then
-        send_news("st_compass_news_no_gauss")
+        local refill = REFILLS[kind]
+        if not refill then send_news("st_compass_news_fuel_unavailable")
+        elseif space >= refill.minimum then send_news(refill.missing) end
         return false
     end
-    source.charge_rounds = source.charge_rounds + taken
+    source.charge_units = source.charge_units + taken
     return true
 end
 
@@ -1850,7 +1891,7 @@ local function powered_source(obj_id)
     local station = local_source(obj_id)
     if not station then
         send_news("st_compass_source_unavailable")
-    elseif station.charge_rounds < DEPARTURE_COST then
+    elseif station.charge_units < DEPARTURE_COST then
         send_news("st_compass_news_low_charge")
     else
         return station
@@ -1871,11 +1912,11 @@ local function station_dispatch(source, target)
                 return false
             end
             fuel_busy = true
-            source.charge_rounds = source.charge_rounds - DEPARTURE_COST
+            source.charge_units = source.charge_units - DEPARTURE_COST
             local ok, moved = pcall(move)
             fuel_busy = false
             if ok and moved then return true end
-            source.charge_rounds = source.charge_rounds + DEPARTURE_COST
+            source.charge_units = source.charge_units + DEPARTURE_COST
             if not ok then write_log("Station departure interrupted: %s", tostring(moved)) end
             return false
         end
@@ -2025,7 +2066,7 @@ function get_station_calibration_status(obj_id)
         }
     end
 
-    local calibration = station_calibration_info(station)
+    local calibration = station_calibration_info(station, campaign_seconds())
     return {
         ready = calibration.ready,
         text = calibration_status_text(calibration),
@@ -2053,7 +2094,10 @@ function teleport_to_station(source_id, dest_id)
     local reason = string.format("station %s -> %s", tostring(source_id), tostring(dest_id))
     -- An event can start or end while the selector is open. Its displayed odds are not a travel decision.
     local storm = storm_active()
-    local failure_chance, source_ready, target_ready = effective_failure_chance(source, target, storm)
+    local now = campaign_seconds()
+    local source_ready = station_calibration_info(source, now).ready
+    local target_ready = station_calibration_info(target, now).ready
+    local failure_chance = effective_failure_chance(source_ready, target_ready, storm)
 
     init_logger()
 
@@ -2107,6 +2151,9 @@ end
 function compass_on_actor_first_update()
     actor_ready = true
     sync_config()
+    if not anchor_deployments(campaign_seconds()) then
+        RegisterScriptCallback("actor_on_update", retry_calibration_clock)
+    end
     play_pending_arrival_effect()
     -- The prop may have bound (or stayed offline) before the actor could be refunded.
     for key in pairs(state.limit_rejections) do
@@ -2254,7 +2301,7 @@ function load_state(data)
     pending_departure = nil
     state.stations = (loaded and loaded.stations) or {}
     for _, station in pairs(state.stations) do -- pre-power saves start empty
-        if type(station) == "table" then station.charge_rounds = normalize_charge(station.charge_rounds) end
+        if type(station) == "table" then normalize_charge(station) end
     end
     -- Check the saved registry, not ALife: remote objects may still be restoring.
     local home_key = station_key(loaded and loaded.home_station_key)

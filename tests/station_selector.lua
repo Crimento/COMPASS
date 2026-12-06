@@ -54,8 +54,11 @@ function Window:AddCallback(name, event, fn, owner)
 end
 
 local targets = { [101] = {203, 307, 409, 503, 607}, [607] = {503, 203}, [307] = {} }
-local rounds = { [101] = 8, [607] = 0, [307] = 0 }
-local carried = 0
+local CAPACITY, TRIP_COST = 10000, 2500
+local charge = { [101] = CAPACITY, [607] = 0, [307] = 0 }
+local min_refill = { military = 1, gauss = 1250 }
+local fuel -- the backend has not resolved the game configuration yet
+local carried = { military = 0, gauss = 1250 } -- available charge units, independent of the configured fuel
 local home
 local backend = {
     get_destination_options = function(source)
@@ -68,19 +71,22 @@ local backend = {
         return options
     end,
     get_station_power = function(source)
-        if rounds[source] ~= nil then return { rounds = rounds[source], capacity = 8, trip_cost = 2 } end
+        if charge[source] ~= nil then
+            return { charge = charge[source], capacity = CAPACITY, trip_cost = TRIP_COST, fuel = fuel, min_refill = min_refill[fuel] }
+        end
     end,
     recharge_station = function(source)
         record("recharge", source)
-        local added = math.min(carried, 8 - rounds[source])
-        rounds[source], carried = rounds[source] + added, carried - added
+        local step = assert(min_refill[fuel], "unexpected recharge without a known fuel")
+        local added = math.floor(math.min(carried[fuel], CAPACITY - charge[source]) / step) * step
+        charge[source], carried[fuel] = charge[source] + added, carried[fuel] - added
         return added > 0
     end,
     teleport_to_station = function(source, dest)
         record("teleport", source, dest)
         for _, id in ipairs(targets[source]) do
-            if id == dest and rounds[source] >= 2 then
-                rounds[source] = rounds[source] - 2
+            if id == dest and charge[source] >= TRIP_COST then
+                charge[source] = charge[source] - TRIP_COST
                 return true
             end
         end
@@ -89,7 +95,11 @@ local backend = {
     is_home_station = function(id) return id == home end,
     set_home_station = function(id) home = id; record("home", id); return true end,
 }
-local translations = { st_compass_home_tag = "[Home]", st_compass_source_power = "Charge %g%% / trips %d" }
+local MILITARY, GAUSS, UNAVAILABLE = "Load military battery", "Load Gauss batteries", "Recharge unavailable"
+local translations = {
+    st_compass_home_tag = "[Home]", st_compass_source_power = "Charge %g%% / trips %d",
+    st_compass_load_military = MILITARY, st_compass_load_gauss = GAUSS, st_compass_recharge_unavailable = UNAVAILABLE,
+}
 local ui = setmetatable({
     compass_station = backend, GetARGB = argb,
     game = { translate_string = function(id) return translations[id] or id end },
@@ -127,9 +137,10 @@ local function check_rows(ids)
         local suffix = id == home and " %c[255,90,220,120][Home]" or ""
         assert(row.path == "destination_row" and region.text == "Level " .. id .. suffix,
             "wrong destination or tag in slot " .. i)
+        local chance = row.children["destination_row:chance"]
+        assert(chance.shown and chance.text == (id == 607 and "25%" or "90%"), "wrong chance in slot " .. i)
         if id == 607 then
             assert(region.color == argb(255, 255, 170, 70), "calibrating region lost its color")
-            assert(row.children["destination_row:chance"].text == "25%", "risk display changed")
         end
     end
 end
@@ -151,11 +162,12 @@ local function click(button)
     assert(dialog.callbacks[name], "missing callback: " .. name)()
 end
 local function row_button(i) return dialog.scroll.rows[i].children["destination_row:button"] end
-local function power_state(percent, trips)
+local function power_state(percent, trips, label, refill_enabled)
     local text = percent and ("Charge %s / trips %d"):format(percent, trips) or ""
     assert(dialog.source_power.shown == (percent ~= nil) and dialog.source_power.text == text,
         "wrong source charge/trip readout: " .. tostring(dialog.source_power.text))
-    assert(dialog.btn_recharge.enabled == (percent ~= nil and percent ~= "100%"), "wrong recharge availability")
+    assert(dialog.btn_recharge.text == label, "wrong recharge label: " .. tostring(dialog.btn_recharge.text))
+    assert(dialog.btn_recharge.enabled == refill_enabled, "wrong recharge availability for " .. label)
     for i = 1, #dialog.scroll.rows do
         assert(row_button(i).enabled == (trips > 0), "wrong departure availability in slot " .. i)
     end
@@ -179,96 +191,130 @@ end
 
 open(101)
 local first_count, fifth = registrations, row_button(5).name
-power_state("100%", 4)
-travel(5, 101, 607) -- receiver has zero rounds
--- Late events on the now hidden selector must not spend more rounds or change Home.
+power_state("100%", 4, UNAVAILABLE, false)
+assert(dialog.status.text == "st_compass_select_destination", "unknown fuel must not block a charged source")
+travel(5, 101, 607) -- fuel unresolved; no charge needed at the receiver
+-- Late events on the now hidden selector must not spend charge or change Home.
 dialog.callbacks[fifth]()
 dialog.callbacks[dialog.btn_recharge.name]()
 dialog.callbacks[dialog.btn_home.name]()
 expect()
 
 open(607)
-power_state("0%", 0)
+power_state("0%", 0, UNAVAILABLE, false)
 assert(dialog.status.text == "st_compass_news_low_charge", "disabled departures need an explanation")
 -- Events for a removed slot or a visible but disabled one must be inert.
 dialog.callbacks[fifth]()
 dialog.callbacks[row_button(1).name]()
 expect()
 set_home(607)
-carried = 1
+fuel = "military"
+dialog.callbacks[dialog.btn_recharge.name]() -- previously disabled: refresh, do not load
+expect()
+power_state("0%", 0, MILITARY, true)
+carried.military = 1234
 top_up(607)
-power_state("12.5%", 0)
+power_state("12.34%", 0, MILITARY, true)
 check_rows(targets[607])
 home_state(true)
-carried = 4
+carried.military = 5000
 top_up(607)
-power_state("62.5%", 2)
-rounds[607] = 4 -- changed since the last render; even a no-ammo recharge must refresh
+power_state("62.34%", 2, MILITARY, true)
+charge[607] = 5000 -- only Gauss remains in inventory; a denied military recharge must still refresh
 top_up(607)
-power_state("50%", 2)
+power_state("50%", 2, MILITARY, true)
 travel(1, 607, 503)
 open(607)
-power_state("25%", 1)
+power_state("25%", 1, MILITARY, true)
 travel(2, 607, 203)
 
 local pinned = {607, 203, 307, 409, 503}
 open(101, pinned)
-power_state("75%", 3)
+power_state("75%", 3, MILITARY, true)
 travel(1, 101, 607)
 open(101, pinned)
-power_state("50%", 2)
+power_state("50%", 2, MILITARY, true)
 set_home(101)
 check_rows(targets[101]) -- same open dialog; former home is unmarked and back in slot five
 travel(5, 101, 607)
 
 open(101)
-power_state("25%", 1)
+power_state("25%", 1, MILITARY, true)
 table.remove(targets[101], 5) -- backend now denies this still-enabled button
 click(row_button(5))
 expect("teleport", 101, 607)
 assert(dialog:IsShown(), "denied travel closed the selector")
 check_rows(targets[101])
-power_state("25%", 1)
+power_state("25%", 1, MILITARY, true)
 dialog.callbacks[fifth]()
 expect()
 travel(1, 101, 203)
 open(101)
-power_state("0%", 0) -- four accepted departures since full
+power_state("0%", 0, MILITARY, true) -- four accepted departures since full
 click(dialog.btn_close)
 expect("hide", "unregister", "UICompassStation")
 
 open(307)
-power_state("0%", 0)
+power_state("0%", 0, MILITARY, true)
 assert(dialog.status.text == "st_compass_no_destinations")
 set_home(307)
-carried = 8
+carried.military = CAPACITY
 top_up(307) -- Home and recharge work even with no other stations
-power_state("100%", 4)
+power_state("100%", 4, MILITARY, false)
 assert(registrations == first_count, "reopening or refreshing added dialog callbacks")
 click(dialog.btn_close)
 expect("hide", "unregister", "UICompassStation")
 
 targets[307] = {101, 203, 409, 503, 607, 701, 809, 907, 1009}
 open(307)
-rounds[307] = 1 -- a late click on what was an enabled ninth row
+charge[307] = 2499 -- a late click on what was an enabled ninth row
 click(row_button(9))
 expect()
 assert(dialog:IsShown())
-power_state("12.5%", 0)
+power_state("24.99%", 0, MILITARY, true)
 check_rows(targets[307])
-rounds[307] = 8 -- likewise, a stale top-up click must not load a full station
+charge[307] = CAPACITY -- likewise, a stale top-up click must not load a full station
 click(dialog.btn_recharge)
 expect()
-power_state("100%", 4)
-rounds[307] = 2 -- an event for the disabled button can refresh, but must not load
+power_state("100%", 4, MILITARY, false)
+charge[307], carried.military = 9999, 1 -- a disabled button can refresh, but must not load
 dialog.callbacks[dialog.btn_recharge.name]()
 expect()
-power_state("25%", 1)
+power_state("99.99%", 3, MILITARY, true)
+top_up(307)
+power_state("100%", 4, MILITARY, false)
 travel(9, 307, 1009)
 
-rounds[101] = nil
+open(307)
+power_state("75%", 3, MILITARY, true)
+fuel = "gauss" -- backend reports that the military section is absent
+click(dialog.btn_recharge) -- a stale military action must not spend a Gauss round
+expect()
+power_state("75%", 3, GAUSS, true)
+charge[307] = 8751 -- less room than one Gauss round since the last render
+click(dialog.btn_recharge)
+expect()
+power_state("87.51%", 3, GAUSS, false)
+charge[307] = 8750
+dialog.callbacks[dialog.btn_recharge.name]()
+expect()
+power_state("87.5%", 3, GAUSS, true)
+fuel = nil -- unreadable configuration is not the Gauss fallback
+click(dialog.btn_recharge)
+expect()
+power_state("87.5%", 3, UNAVAILABLE, false)
+fuel = "gauss"
+dialog.callbacks[dialog.btn_recharge.name]()
+expect()
+power_state("87.5%", 3, GAUSS, true)
+top_up(307)
+power_state("100%", 4, GAUSS, false)
+click(dialog.btn_close)
+expect("hide", "unregister", "UICompassStation")
+
+charge[101] = nil
 open(101, {307, 203, 409, 503})
-power_state(nil, 0)
+power_state(nil, 0, UNAVAILABLE, false)
 assert(dialog.status.text == "st_compass_source_unavailable", "missing source looked usable")
 click(dialog.btn_close)
 expect("hide", "unregister", "UICompassStation")

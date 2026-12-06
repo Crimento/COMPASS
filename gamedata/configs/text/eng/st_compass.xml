@@ -12,7 +12,7 @@
             The lack of original blueprints and a stable connection to the noosphere made the
             device stationary and added a lengthy calibration requirement, but you won't find a
             faster way to travel around the Zone. \n \n
-            The station holds eight Gauss rounds. Each departure uses two (25%); arrivals need no charge. Packing the station drains its remaining charge. \n \n
+            A Military Battery Unit charges the station in proportion to its remaining condition. A full unit powers four departures (25% each); arrivals need no charge. Only in versions of the game without Military Battery Units does the station accept Gauss rounds instead (eight for a full charge). Packing the station drains its remaining charge. \n \n
             %c[d_red]The device's anomalous origin can sometimes produce unexpected results\n
         </text>
     </string>
@@ -27,6 +27,12 @@
     </string>
     <string id="st_compass_source_power">
         <text>Source charge: %g%%   |   Departures left: %d</text>
+    </string>
+    <string id="st_compass_recharge_unavailable">
+        <text>Recharge unavailable</text>
+    </string>
+    <string id="st_compass_load_military">
+        <text>Load military battery</text>
     </string>
     <string id="st_compass_load_gauss">
         <text>Load Gauss batteries</text>
@@ -117,6 +123,12 @@
     </string>
     <string id="st_compass_news_low_charge">
         <text>Departure requires at least 25% charge.</text>
+    </string>
+    <string id="st_compass_news_no_military">
+        <text>You need a charged Military Battery Unit in your inventory to recharge the station.</text>
+    </string>
+    <string id="st_compass_news_fuel_unavailable">
+        <text>Cannot recharge: the item configuration could not be read.</text>
     </string>
     <string id="st_compass_news_no_gauss">
         <text>You need Gauss rounds in your inventory to recharge the station.</text>
