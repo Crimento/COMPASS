@@ -1,0 +1,33 @@
+local SOURCE, TARGET = "af_compass", "itm_guiding_compass"
+
+function on_game_start()
+    local framework = rawget(_G, "aaa_rax_icon_override_mcm")
+    local overrides = framework and framework.icon_override
+    local ini = overrides and overrides.ini
+    if not (ini and ini.save_at_end and ini.set_override_names and ini.set_readonly and overrides.w_value) then return end
+    if not (ini_sys:section_exist(SOURCE) and ini_sys:section_exist(TARGET)) then return end
+
+    -- Use the framework's resolved crop in atlas cells, not its scaled display size.
+    local texture = utils_xml.get_icons_texture(SOURCE)
+    local grid = utils_xml.get_item_axis(SOURCE, 1)
+    -- UICellItem:Set defaults to 1 *inside* an override section, even if system.ltx specifies a scale.
+    local scale = overrides:section_exist(SOURCE) and (overrides:r_float_ex(SOURCE, "inv_grid_scale") or 1)
+        or SYS_GetParam(2, SOURCE, "inv_grid_scale", 1)
+    if not (texture and grid.w > 0 and grid.h > 0 and scale > 0) then return end
+    local icon = {
+        icons_texture = texture, inv_grid_x = grid.x1, inv_grid_y = grid.y1,
+        inv_grid_width = grid.w, inv_grid_height = grid.h, inv_grid_scale = scale,
+    }
+
+    -- _g.script: ini_file_ex wraps a native .ini. The framework uses its read-only constructor;
+    -- r_*_ex read the handle, not .cache. Use the wrapper's advanced-mode flags and per-key writer.
+    ini:save_at_end(false)
+    ini:set_override_names(true)
+    ini:set_readonly(false)
+    local ok, err = pcall(function()
+        for key, value in pairs(icon) do overrides:w_value(TARGET, key, value) end
+    end)
+    ini:set_readonly(true)
+    ini:set_override_names(false)
+    if not ok then printe("! Guiding Compass: could not set the HD inventory icon: %s", tostring(err)) end
+end

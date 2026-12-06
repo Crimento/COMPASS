@@ -6,16 +6,12 @@ GAMMA addon for placeable Hideout Furniture teleportation stations.
 
 ## Install
 
-Download the `.zip` from GitHub and install it as a normal MO2 addon anywhere after xlibs and Hideout Furniture.
+Open the **FOMOD ZIP** in Mod Organizer 2 using **Install a new mod from an archive**. The base mod is always installed. On **Compatibility patches**, tick only the mods enabled in your profile; you can select neither, either, or both:
 
-Expected tree:
+- **HD Inventory Icons Framework** — use the regular Compass artefact’s inventory artwork and scale for the Guiding Compass. No separate texture pack is required.
+- **Quick Action Wheel** — add the Guiding Compass to a custom tab in HarukaSai’s wheel.
 
-```text
-C.O.M.P.A.S.S/
-  gamedata/
-    scripts/
-      compass_station.script
-```
+Place C.O.M.P.A.S.S after xlibs, Hideout Furniture, and any selected patch dependencies in MO2’s left pane. To change selections, reinstall and choose **Replace**, not **Merge**, so unchecked patches are removed. Disable any old COMPASS overlays you installed as separate mods.
 
 ## Requirements
 
@@ -55,11 +51,11 @@ Outside emissions and psy-storms, each valid recall has a **2% chance** to shatt
 
 The Compass sorts with PDAs and NVGs and has no passive artefact properties. GAMMA's four native quick-use slots accept consumables, not this device. Recall uses FDDA Redone's LAM2 animation manager; without it, the item and recipe still work, but recall is unavailable.
 
-**Optional Quick Action Wheel shortcut:** If you use HarukaSai's Quick Action Wheel, install [`optional/quick-action-wheel/gamedata`](optional/quick-action-wheel/gamedata) as an overlay. Select a **custom** wheel tab (tab 1 in the tested GAMMA profile), then right-click the Compass in your backpack and choose **add to wheel**. Open the wheel with your configured key and left-click the Compass to start the same recall gesture. Right-click its wheel entry to remove the shortcut. The base mod does not require the wheel, and the overlay does not change F1–F4 or any keybinds.
+**Optional Quick Action Wheel shortcut:** Select **Quick Action Wheel** in the installer. Select a **custom** wheel tab (tab 1 in the tested GAMMA profile), then right-click the Compass in your backpack and choose **add to wheel**. Open the wheel with your configured key and left-click the Compass to start the same recall gesture. Right-click its wheel entry to remove the shortcut. The base mod does not require the wheel, and the overlay does not change F1–F4 or any keybinds.
 
 The held Compass is drawn at 35% of the world model's size (`compass_prop_scale`). To adjust **where it sits in the glove** without resizing it, change `compass_grip_offset` in [the item config](gamedata/configs/items/items/items_guiding_compass.ltx). Its three values are metres relative to the animated right hand, not the screen. On the stock gesture, a more negative middle value moves the Compass toward the fingers; a less negative value moves it back toward the wrist. Tune in `0.005` (5 mm) steps and restart to check the two-hand pose and the raised right hand. `0, 0, 0` restores the unadjusted grip. Neither setting affects the dropped item or icon. Rigs without a usable right-hand HUD attachment retain the original full-size preview.
 
-By default the handheld uses the stock Compass icon. If you use **MartinLore's Stalker 2 icons** and **HD Inventory Icons Framework**, install `optional/martinlore-s2-icons/gamedata` as an overlay to match that pack's raw Compass instead. Disable the overlay if you disable the icon pack. It changes only the handheld artwork; the packed station keeps its 2×1 radio icon.
+By default the handheld uses the stock Compass icon. With the **HD Inventory Icons Framework** patch selected, the handheld follows the regular Compass’s icon in the framework inventory, including its atlas coordinates and display scale. This changes no artefact properties; the packed station keeps its 2×1 radio icon.
 
 ### Field manuals
 
@@ -77,6 +73,14 @@ Picking up or reading a volume does not spawn a replacement. If an NPC already t
 Choose **Read** to add a volume to your PDA Notes. The first copy is consumed; reading another copy of a known volume leaves it in your inventory. On first reading Volume I, close the recipe viewer to see the short message from its binding. The full Monolithian note is in the Volume I PDA entry, including on saves that already learned it. As with other GAMMA manuals, let the game run for about eight seconds immediately after loading before reading so PDA interactions are active.
 
 The workshop checks each volume's existing PDA note. If you already read a volume, you do not need another copy. Volume I unlocks only the station; Volume II unlocks only the handheld. The old `recipe_basic_4` (*The Art of Artefacts Fusion Vol. 1*) unlocks neither.
+
+## Packaging the installer
+
+From a clean checkout, put the installer metadata and both payload directories at the ZIP root:
+
+```sh
+python3 -m zipfile -c COMPASS-FOMOD.zip fomod gamedata optional README.md LICENSE.md
+```
 
 ## Credits
 

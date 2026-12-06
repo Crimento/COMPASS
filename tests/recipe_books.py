@@ -83,12 +83,7 @@ for field, expected in {
 stock_atlas = r"ui\ui_icon_equipment"
 assert guiding.get("icons_texture", stock_atlas) == stock_atlas and guiding.get("inv_grid_scale", "1") == "1", \
     "Guiding Compass must use the stock Compass icon at native scale"
-# The optional pack overrides presentation only; never inherit gameplay from af_compass.
-s2_path = CONFIGS.parents[1] / "optional/martinlore-s2-icons/gamedata/configs/mod_system_compass_guiding_s2_icon.ltx"
-s2 = section(s2_path, "![itm_guiding_compass]")
-assert s2 == {"icons_texture": r"ui\ui_stalker2_artefacts", "inv_grid_x": "34", "inv_grid_y": "2",
-              "inv_grid_width": "2", "inv_grid_height": "2", "inv_grid_scale": "2"}, \
-    "expected only MartinLore's Compass sprite (one displayed cell at HD scale)"
+# The optional framework overlay is exercised in guiding_icons.lua; the base stays a backpack tool.
 assert guiding.get("class", "II_ATTCH") == "II_ATTCH" and guiding.get("slot", "-1") == "-1", \
     "Guiding Compass must remain a backpack tool"
 for flag in ("belt", "af_actor_properties", "actor_properties"):

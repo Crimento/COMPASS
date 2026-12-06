@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+    <moduleName>C.O.M.P.A.S.S</moduleName>
+    <requiredInstallFiles>
+        <folder source="gamedata" destination="gamedata" />
+    </requiredInstallFiles>
+    <installSteps order="Explicit">
+        <installStep name="Compatibility patches">
+            <optionalFileGroups order="Explicit">
+                <group name="Select the mods enabled in your profile, or leave both unchecked" type="SelectAny">
+                    <plugins order="Explicit">
+                        <plugin name="HD Inventory Icons Framework">
+                            <description>Give the Guiding Compass the same inventory icon and scale as the regular Compass artefact in your profile. Requires HD Inventory Icons Framework, but no particular icon pack. The station kit keeps its radio icon.</description>
+                            <files>
+                                <folder source="optional\hd-inventory-icons-framework\gamedata" destination="gamedata" />
+                            </files>
+                            <typeDescriptor><type name="Optional" /></typeDescriptor>
+                        </plugin>
+                        <plugin name="Quick Action Wheel">
+                            <description>Add the Guiding Compass to a custom tab in HarukaSai's Quick Action Wheel and use it to recall home. Does not change keybinds. Leave unchecked if you don't use the wheel.</description>
+                            <files>
+                                <folder source="optional\quick-action-wheel\gamedata" destination="gamedata" />
+                            </files>
+                            <typeDescriptor><type name="Optional" /></typeDescriptor>
+                        </plugin>
+                    </plugins>
+                </group>
+            </optionalFileGroups>
+        </installStep>
+    </installSteps>
+</config>
